@@ -62,6 +62,7 @@ fn status_reports_a_server_with_smtp_as_configured() {
         password: "pass".to_string(),
         from: "noreply@example.com".to_string(),
         ses_configuration_set: None,
+        ses_tenant: None,
     };
     // Building the transport only assembles config; it never connects.
     #[allow(

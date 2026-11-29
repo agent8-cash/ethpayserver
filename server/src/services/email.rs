@@ -21,6 +21,8 @@ pub struct SmtpConfig {
     /// Optional configuration set name. When present, every outgoing message
     /// is attributed to it so the provider reports bounce and complaint events.
     pub ses_configuration_set: Option<String>,
+    /// Optional tenant identifier for X-SES-TENANT header.
+    pub ses_tenant: Option<String>,
 }
 
 impl SmtpConfig {
@@ -36,6 +38,7 @@ impl SmtpConfig {
         let password = std::env::var("SMTP_PASSWORD").ok()?;
         let from = std::env::var("SMTP_FROM").unwrap_or_else(|_| format!("noreply@{host}"));
         let ses_configuration_set = std::env::var("SES_CONFIGURATION_SET").ok();
+        let ses_tenant = std::env::var("SES_TENANT").ok();
         Some(Self {
             host,
             port,
@@ -43,6 +46,7 @@ impl SmtpConfig {
             password,
             from,
             ses_configuration_set,
+            ses_tenant,
         })
     }
 }
@@ -78,10 +82,13 @@ pub struct AccountNotice {
 }
 
 /// Email service that sends payment receipts via SMTP.
+#[allow(dead_code)]
 pub struct EmailService {
     transport: AsyncSmtpTransport<Tokio1Executor>,
     from: String,
     configuration_set: Option<String>,
+    /// Optional tenant identifier for X-SES-TENANT header.
+    tenant: Option<String>,
 }
 
 /// The `X-SES-CONFIGURATION-SET` header. Without it the provider attributes
@@ -115,6 +122,7 @@ impl EmailService {
             transport,
             from: config.from.clone(),
             configuration_set: config.ses_configuration_set.clone(),
+            tenant: config.ses_tenant.clone(),
         })
     }
 
@@ -413,6 +421,7 @@ mod tests {
             password: "pass".to_string(),
             from: "noreply@example.com".to_string(),
             ses_configuration_set: None,
+            ses_tenant: None,
         };
         // Building the transport only assembles config - it never connects,
         // so this cannot fail for a reason the test needs to handle.
@@ -432,6 +441,7 @@ mod tests {
             password: "pass".to_string(),
             from: "noreply@example.com".to_string(),
             ses_configuration_set: set.map(str::to_string),
+            ses_tenant: None,
         }
     }
 
