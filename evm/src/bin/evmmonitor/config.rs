@@ -94,6 +94,12 @@ pub(crate) struct ChainRpcConfig {
     /// only set `rpc_http` are unaffected.
     #[serde(default)]
     pub rpc_http_fallbacks: Vec<SecretString>,
+    /// Additional WS providers tried, in order, after `rpc_ws`'s subscription
+    /// stalls or disconnects. Independent of `rpc_http_fallbacks` - a chain
+    /// can configure one list, the other, both, or neither. Empty by
+    /// default, so configs that only set `rpc_ws` are unaffected.
+    #[serde(default)]
+    pub rpc_ws_fallbacks: Vec<SecretString>,
 }
 
 pub(crate) fn load_config(args: &Args) -> anyhow::Result<Config> {
@@ -133,9 +139,20 @@ pub(crate) fn get_chain_configs(
             let http_key = format!("EVMMONITOR_CHAIN_{}_RPC_HTTP", chain_id);
             let ws_key = format!("EVMMONITOR_CHAIN_{}_RPC_WS", chain_id);
             let fallbacks_key = format!("EVMMONITOR_CHAIN_{}_RPC_HTTP_FALLBACKS", chain_id);
+            let ws_fallbacks_key = format!("EVMMONITOR_CHAIN_{}_RPC_WS_FALLBACKS", chain_id);
 
             if let Ok(rpc_http) = std::env::var(&http_key) {
                 let rpc_http_fallbacks = std::env::var(&fallbacks_key)
+                    .ok()
+                    .map(|v| {
+                        v.split(',')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(SecretString::from)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let rpc_ws_fallbacks = std::env::var(&ws_fallbacks_key)
                     .ok()
                     .map(|v| {
                         v.split(',')
@@ -151,6 +168,7 @@ pub(crate) fn get_chain_configs(
                     rpc_http: SecretString::from(rpc_http),
                     rpc_ws: std::env::var(&ws_key).ok().map(SecretString::from),
                     rpc_http_fallbacks,
+                    rpc_ws_fallbacks,
                 });
             } else {
                 warn!(

@@ -32,6 +32,12 @@ pub(crate) async fn create_chain_monitor(
             .rpc_http_fallbacks
             .iter()
             .map(|url| url.expose_secret().to_string()),
+    )
+    .with_ws_fallbacks(
+        rpc_config
+            .rpc_ws_fallbacks
+            .iter()
+            .map(|url| url.expose_secret().to_string()),
     );
 
     let source = RpcBlockSource::new(source_config).await?;
