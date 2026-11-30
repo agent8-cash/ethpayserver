@@ -4,8 +4,6 @@ Connect a store's receiving wallet by pasting an extended public key (xpub)
 into the dashboard. An xpub derives the addresses customers pay into. It cannot
 spend.
 
-<!-- TODO: once the dashboard accepts a derive-xpub JSON file upload, add that step to "Paste the xpub into the dashboard". -->
-
 ## Get an xpub
 
 **Browser-extension wallets cannot export one.** They show a single address per
@@ -64,10 +62,6 @@ compare against your own wallet.
    lines printed by `derive-xpub`. Each line shows its path,
    `m/44'/60'/0'/0/<index>`.
 3. If they match, the xpub is correct.
-
-Open question: the dashboard does not display the verification addresses that
-the server returns when a wallet is created. Whether they should be shown is not
-decided here.
 
 Compare these addresses to what your wallet shows; if they don't match, stop.
 Do not take payments to this store and do not create invoices. Check the key you
