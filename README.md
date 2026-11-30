@@ -18,6 +18,10 @@ ETHPayServer is a free, open-source payment processor that enables merchants to 
 - **Direct RPC Support** - Connect to your own nodes or use providers (Alchemy, Infura)
 - **Testnet Support** - Full testnet support for development and testing
 
+Want to try it without running your own server? See
+[docs/quickstart.md](docs/quickstart.md) for a zero-to-paid-invoice walkthrough
+against the hosted `testnet.agent8.cash` deployment.
+
 ## Quick Start (Local Development)
 
 ### Prerequisites
