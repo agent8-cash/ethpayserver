@@ -26,6 +26,7 @@
 use async_trait::async_trait;
 use auth::error::AuthError;
 use auth::{Store, UserStore};
+use futures::future::BoxFuture;
 
 /// Why a store could not be created.
 ///
@@ -43,6 +44,11 @@ pub enum StoreCreationError {
     MissingOwnerRole,
     /// The database refused one of the writes, or the lookup itself failed.
     Repository(AuthError),
+    /// [`StoreCreationWriter::create_store_owned_by_if`]'s `decide` callback
+    /// refused the creation, given the freshly-locked count. Carries the
+    /// caller-facing reason, unchanged, so the HTTP layer can still return
+    /// its 403 rather than treating every variant here as a 500.
+    Denied(String),
 }
 
 impl std::fmt::Display for StoreCreationError {
@@ -54,6 +60,7 @@ impl std::fmt::Display for StoreCreationError {
                  or its rows were deleted"
             ),
             StoreCreationError::Repository(e) => write!(f, "{e}"),
+            StoreCreationError::Denied(reason) => write!(f, "store creation denied: {reason}"),
         }
     }
 }
@@ -77,5 +84,28 @@ pub trait StoreCreationWriter: Send + Sync {
         &self,
         store: &Store,
         owner_id: auth::UserId,
+    ) -> Result<UserStore, StoreCreationError>;
+
+    /// Same unit of work as [`Self::create_store_owned_by`], but first takes a
+    /// per-owner lock and counts `owner_id`'s current non-archived stores
+    /// under it, then calls `decide` with that count before writing anything.
+    /// `decide` returns `Ok(())` to proceed or `Err(reason)` to refuse, in
+    /// which case nothing is written and this returns
+    /// [`StoreCreationError::Denied`] carrying `reason`.
+    ///
+    /// Exists because a store-creation cap is enforced by a plugin, not by
+    /// this crate: the count and the decision have to be made by the caller
+    /// (which knows how to ask a plugin), but the only way to make that
+    /// decision race-free against a second, concurrent creation by the same
+    /// owner is to hold a lock across both the count and the eventual
+    /// insert — which only this method, owning the transaction, can do.
+    /// Reading the count earlier and acting on it later (the original shape
+    /// of this handler) lets two concurrent creates both read count 0 against
+    /// a cap of 1 and both pass.
+    async fn create_store_owned_by_if(
+        &self,
+        store: &Store,
+        owner_id: auth::UserId,
+        decide: Box<dyn FnOnce(u32) -> BoxFuture<'static, Result<(), String>> + Send>,
     ) -> Result<UserStore, StoreCreationError>;
 }
