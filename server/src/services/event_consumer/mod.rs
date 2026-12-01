@@ -19,7 +19,7 @@ use bigdecimal::{BigDecimal, RoundingMode, Zero};
 use data_service::{
     ChainCursor, ChainCursorReader, ChainCursorWriter, PaymentOptionReader, PaymentTxIndexReader,
     PaymentTxIndexWriter, ReorgCandidateReader, ReorgWriter, SettlementToleranceReader,
-    SettlementToleranceWriter,
+    SettlementToleranceWriter, UnrecognisedDepositWriter,
 };
 use evm::EvmError;
 use evm::monitor::bridge::{EventBridge, EventCursor, EventEnvelope};
@@ -64,6 +64,7 @@ pub trait EventConsumerDataService:
     + ReorgWriter
     + ChainCursorReader
     + ChainCursorWriter
+    + UnrecognisedDepositWriter
     + Send
     + Sync
 {
@@ -88,6 +89,7 @@ impl<T> EventConsumerDataService for T where
         + ReorgWriter
         + ChainCursorReader
         + ChainCursorWriter
+        + UnrecognisedDepositWriter
         + Send
         + Sync
 {
@@ -634,6 +636,9 @@ impl<
             MonitorEvent::PaymentDetected(payment) => self.handle_payment_detected(payment).await,
             MonitorEvent::PaymentConfirmed(payment) => self.handle_payment_confirmed(payment).await,
             MonitorEvent::ReorgDetected(reorg) => self.handle_reorg_detected(reorg).await,
+            MonitorEvent::UnrecognisedDeposit(deposit) => {
+                self.handle_unrecognised_deposit(deposit).await
+            }
             // Log other events but don't process them
             MonitorEvent::MonitorStarted { chain_id } => {
                 tracing::info!(chain_id, "Monitor started");

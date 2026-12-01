@@ -2,7 +2,8 @@
 
 use super::{ChainMonitor, PendingPayment, WatchKey, WatchedAddress};
 use crate::error::EvmResult;
-use crate::monitor::events::{MonitorEvent, PaymentDetected};
+use crate::metrics;
+use crate::monitor::events::{MonitorEvent, PaymentDetected, UnrecognisedDeposit};
 use crate::monitor::source::{BlockNotification, BlockSource, LogFilter};
 use alloy::primitives::{Address, B256, U256};
 use chrono::Utc;
@@ -333,6 +334,19 @@ impl<S: BlockSource + 'static> ChainMonitor<S> {
 
         let logs = self.source.get_logs(&filter).await?;
 
+        // Watched addresses by address alone, ignoring token: a Transfer log
+        // can name a token this invoice is not watching for while still
+        // landing on an address this chain monitor genuinely watches for a
+        // *different* token - the wrong-token-to-the-right-address case
+        // below. Collisions (the same address watched for two tokens at
+        // once) are not expected in practice - one invoice, one payment
+        // method, one address - and either entry is an equally valid
+        // invoice to attribute a diagnostic record to if it ever happens.
+        let by_address: HashMap<Address, &WatchedAddress> = watched
+            .iter()
+            .map(|((addr, _), watch)| (*addr, watch))
+            .collect();
+
         for log in logs {
             // Decode Transfer event
             // topic0 = Transfer signature (already filtered)
@@ -378,10 +392,69 @@ impl<S: BlockSource + 'static> ChainMonitor<S> {
                 };
 
                 detected.push(event);
+            } else if let Some(watch) = by_address.get(&to_address) {
+                // Right address, wrong token: a customer sent a token this
+                // invoice's payment method does not expect.
+                self.report_unrecognised_deposit(watch.invoice_id, to_address, token_address, &log);
             }
         }
 
         Ok(())
+    }
+
+    /// Record and announce a wrong-token transfer to a watched invoice
+    /// address.
+    ///
+    /// Emitted directly rather than batched through a `detected` vec the way
+    /// a matched payment is: correctness here only needs eventual, deduped
+    /// delivery (the consumer dedupes on `(chain_id, tx_hash, log_index)`),
+    /// not the exactly-once-per-cursor-advance guarantee batching exists
+    /// for - a block replayed by a backfill retry just re-emits the same,
+    /// already-deduped event.
+    fn report_unrecognised_deposit(
+        &self,
+        invoice_id: uuid::Uuid,
+        to_address: Address,
+        token_address: Address,
+        log: &alloy::rpc::types::Log,
+    ) {
+        let (Some(log_block), Some(log_index)) = (log.block_number, log.log_index) else {
+            warn!(
+                chain_id = self.chain_id(),
+                to_address = %to_address,
+                token_address = %token_address,
+                "unrecognised deposit's log is missing block number or log index; \
+                 not recording it"
+            );
+            return;
+        };
+        let from_address = Address::from_slice(&log.topics()[1].as_slice()[12..]);
+        let amount = U256::from_be_slice(log.data().data.as_ref());
+
+        metrics::record_unrecognised_deposit(self.chain_id());
+        info!(
+            chain_id = self.chain_id(),
+            invoice_id = %invoice_id,
+            to_address = %to_address,
+            token_address = %token_address,
+            amount = %amount,
+            tx = ?log.transaction_hash,
+            "unrecognised deposit: wrong token sent to a watched invoice address"
+        );
+        let _ = self
+            .event_tx
+            .send(MonitorEvent::UnrecognisedDeposit(UnrecognisedDeposit {
+                chain_id: self.chain_id(),
+                invoice_id,
+                to_address,
+                token_address,
+                amount,
+                tx_hash: log.transaction_hash.unwrap_or(B256::ZERO),
+                log_index: log_index as u32,
+                block_number: log_block,
+                from_address,
+                detected_at: Utc::now(),
+            }));
     }
 
     /// Log a detected payment, track it for confirmation and announce it.

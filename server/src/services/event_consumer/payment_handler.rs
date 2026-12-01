@@ -3,8 +3,8 @@
 use chrono::Utc;
 use data_service::{PaymentOptionReader, PaymentTxIndexWriter};
 use evm::get_any_chain_config;
-use evm::monitor::events::PaymentDetected;
-use types::{AssetType, InvoiceId, PaymentData, TokenReader, WatchedAddressReader};
+use evm::monitor::events::{PaymentDetected, UnrecognisedDeposit};
+use types::{AssetType, ChainId, InvoiceId, PaymentData, TokenReader, WatchedAddressReader};
 use uuid::Uuid;
 
 use crate::api::ws::StatusUpdate;
@@ -317,6 +317,33 @@ impl<
             .await;
         }
 
+        Ok(())
+    }
+
+    /// Handle `UnrecognisedDeposit` event: record it so a merchant can see a
+    /// wrong-token send against this invoice. Detection only - this must
+    /// never touch `payments`/`invoices`, and `UnrecognisedDepositWriter`
+    /// dedupes on `(chain_id, tx_hash, log_index)`, so a redelivered event
+    /// (delivery is at-least-once) is a silent no-op here.
+    pub(super) async fn handle_unrecognised_deposit(
+        &self,
+        event: UnrecognisedDeposit,
+    ) -> Result<(), EventConsumerError> {
+        let deposit = data_service::UnrecognisedDeposit {
+            invoice_id: InvoiceId(event.invoice_id.to_string()),
+            chain_id: ChainId::evm(event.chain_id).as_str().to_string(),
+            to_address: format!("{:#x}", event.to_address),
+            token_address: format!("{:#x}", event.token_address),
+            amount: event.amount.to_string(),
+            tx_hash: format!("{:#x}", event.tx_hash),
+            log_index: event.log_index as i32,
+            from_address: format!("{:#x}", event.from_address),
+            detected_at: event.detected_at,
+        };
+
+        self.data_service
+            .record_unrecognised_deposit(&deposit)
+            .await?;
         Ok(())
     }
 }

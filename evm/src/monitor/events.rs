@@ -105,6 +105,10 @@ pub enum MonitorEvent {
     PaymentConfirmed(PaymentConfirmed),
     /// A chain reorganization was detected.
     ReorgDetected(ReorgDetected),
+    /// An ERC-20 transfer reached a watched invoice address but was not the
+    /// token that invoice's payment method expects. Detection only - never
+    /// credited to the invoice.
+    UnrecognisedDeposit(UnrecognisedDeposit),
     /// Monitor started for a chain.
     MonitorStarted { chain_id: u64 },
     /// Monitor stopped for a chain.
@@ -127,6 +131,7 @@ impl MonitorEvent {
             MonitorEvent::PaymentDetected(e) => e.chain_id,
             MonitorEvent::PaymentConfirmed(e) => e.chain_id,
             MonitorEvent::ReorgDetected(e) => e.chain_id,
+            MonitorEvent::UnrecognisedDeposit(e) => e.chain_id,
             MonitorEvent::MonitorStarted { chain_id }
             | MonitorEvent::MonitorStopped { chain_id } => *chain_id,
             MonitorEvent::MonitorError { chain_id, .. } => *chain_id,
@@ -147,6 +152,7 @@ impl MonitorEvent {
             MonitorEvent::PaymentConfirmed(e) => e.block_number,
             MonitorEvent::ReorgDetected(e) => e.fork_block,
             MonitorEvent::StatusReport(e) => e.current_block,
+            MonitorEvent::UnrecognisedDeposit(e) => e.block_number,
             MonitorEvent::MonitorStarted { .. }
             | MonitorEvent::MonitorStopped { .. }
             | MonitorEvent::MonitorError { .. }
@@ -236,6 +242,37 @@ pub struct PaymentDetected {
     /// Required confirmations for this chain.
     pub required_confirmations: u64,
     /// When the payment was detected.
+    pub detected_at: DateTime<Utc>,
+}
+
+/// An ERC-20 transfer that reached a watched invoice address, but whose
+/// token did not match that invoice's payment method.
+///
+/// Detection only: this is never credited to the invoice, never affects its
+/// status, and is a distinct variant from [`PaymentDetected`] rather than a
+/// flag on it, so a handler that forgets to check a flag cannot accidentally
+/// treat one as a payment.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnrecognisedDeposit {
+    /// Chain ID where the transfer was detected.
+    pub chain_id: u64,
+    /// Invoice ID whose address received the transfer.
+    pub invoice_id: uuid::Uuid,
+    /// The watched address the transfer was sent to.
+    pub to_address: Address,
+    /// The token contract actually used (not what the invoice expects).
+    pub token_address: Address,
+    /// Amount transferred (in the token's smallest unit).
+    pub amount: U256,
+    /// Transaction hash.
+    pub tx_hash: B256,
+    /// Log index within the block.
+    pub log_index: u32,
+    /// Block number the transfer was seen in.
+    pub block_number: u64,
+    /// Sender address.
+    pub from_address: Address,
+    /// When the transfer was detected.
     pub detected_at: DateTime<Utc>,
 }
 

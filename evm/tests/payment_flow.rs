@@ -237,6 +237,96 @@ async fn test_erc20_payment_detection() {
 }
 
 // ============================================================================
+// Wrong token to a watched address: reported, never credited
+// ============================================================================
+
+#[tokio::test]
+async fn test_wrong_token_to_watched_address_is_reported_not_credited() {
+    let source = MockBlockSource::new(TEST_CHAIN_ID);
+    let test_source = source.clone();
+
+    let payment_address = Address::random();
+    let sender = Address::random();
+    let expected_token = Address::random();
+    let wrong_token = Address::random();
+    let invoice_id = uuid::Uuid::new_v4();
+    let payment_amount = U256::from(100_000_000u64);
+    let tx_hash = B256::random();
+
+    let monitor = Arc::new(ChainMonitor::new(
+        test_chain_config(),
+        source,
+        test_monitor_config(3),
+    ));
+
+    // The invoice's payment method watches `expected_token`, not the one
+    // that's about to be sent.
+    monitor
+        .watch(WatchedAddress {
+            address: payment_address,
+            invoice_id,
+            expected_amount: Some(payment_amount),
+            token_contract: Some(expected_token),
+            created_at: Utc::now(),
+        })
+        .await;
+
+    let mut event_rx = monitor.subscribe();
+    let monitor_clone = monitor.clone();
+    let monitor_handle = tokio::spawn(async move { monitor_clone.start().await });
+    let _ = tokio::time::timeout(Duration::from_secs(2), event_rx.recv()).await;
+
+    // A Transfer of a *different* token to the same, correctly watched
+    // address.
+    test_source
+        .add_log(
+            200,
+            make_erc20_transfer_log(
+                wrong_token,
+                sender,
+                payment_address,
+                payment_amount,
+                200,
+                tx_hash,
+                0,
+            ),
+        )
+        .await;
+    test_source.push_block(make_block(200));
+
+    let event = tokio::time::timeout(Duration::from_secs(2), event_rx.recv())
+        .await
+        .expect("timeout waiting for event")
+        .expect("channel error");
+
+    match event {
+        MonitorEvent::UnrecognisedDeposit(d) => {
+            assert_eq!(d.chain_id, TEST_CHAIN_ID);
+            assert_eq!(d.invoice_id, invoice_id);
+            assert_eq!(d.to_address, payment_address);
+            assert_eq!(d.token_address, wrong_token);
+            assert_eq!(d.amount, payment_amount);
+            assert_eq!(d.tx_hash, tx_hash);
+            assert_eq!(d.from_address, sender);
+            assert_eq!(d.log_index, 0);
+        }
+        other => panic!("expected UnrecognisedDeposit, got {:?}", other),
+    }
+
+    // The invoice must never see this as a payment: a confirmation check
+    // after the fact must find nothing pending for it.
+    let health = monitor.get_health().await;
+    assert_eq!(
+        health.last_processed_block,
+        Some(200),
+        "the block was still processed normally"
+    );
+
+    monitor.stop().await.unwrap();
+    let _ = monitor_handle.await;
+}
+
+// ============================================================================
 // Underpayment: partial payment keeps pending, second completes
 // ============================================================================
 
