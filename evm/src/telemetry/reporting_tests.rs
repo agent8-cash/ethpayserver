@@ -210,6 +210,28 @@ fn scrub_event_redacts_message_and_extra() {
     assert!(!extra.contains("supersecret"), "extra leaked: {extra}");
 }
 
+/// A constructed error carrying an xpub - the exact shape a wallet-derivation
+/// failure would interpolate into its message - must not leave the process
+/// through the real Sentry `before_send` hook. An xpub cannot sign, but it
+/// derives every address a merchant is paid to, so it gets the same handling
+/// as a spending key here.
+#[test]
+fn scrub_event_redacts_an_xpub_in_the_error_message() {
+    let xpub = "xpub6DCoCpSuQZB2jawqnGMEPS63ePKWkwWPH4TU45Q7LPXWuNd8TMtVxRrgjtEshuqpK3mdhaWHPFsBngh5GFZaM6si3yZdUsT8ddYM3PwnATt";
+    let event = Event {
+        message: Some(format!("wallet derivation failed for key {xpub}")),
+        ..Default::default()
+    };
+
+    let scrubbed = scrub_event(event).expect("event passes through");
+    let message = scrubbed.message.unwrap();
+    assert!(
+        !message.contains("DCoCpSuQZB2jawqn"),
+        "xpub leaked: {message}"
+    );
+    assert!(message.contains("[redacted-extended-key]"));
+}
+
 /// Asserts the dependency-free scanners in payserver-commons `scrub` produce
 /// byte-identical output to the regex table above, across a corpus chosen to
 /// hit every rule plus the boundaries between them (rule ordering, adjacent

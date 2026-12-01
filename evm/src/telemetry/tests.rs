@@ -17,6 +17,50 @@ fn redacts_bare_64_hex_private_key() {
     assert!(!out.contains(pk), "bare key leaked: {out}");
 }
 
+/// An xpub derives every address a merchant is paid to, so it is scrubbed
+/// the same way a spending key is - even though, unlike an `xprv`, it cannot
+/// sign anything.
+#[test]
+fn redacts_xpub() {
+    let xpub = "xpub6DCoCpSuQZB2jawqnGMEPS63ePKWkwWPH4TU45Q7LPXWuNd8TMtVxRrgjtEshuqpK3mdhaWHPFsBngh5GFZaM6si3yZdUsT8ddYM3PwnATt";
+    let out = redact_secrets(&format!("failed to parse wallet key {xpub}"));
+    assert!(!out.contains("DCoCpSuQZB2jawqn"), "xpub leaked: {out}");
+    assert!(out.contains("[redacted-extended-key]"));
+}
+
+/// The other three SLIP-132 single-sig public prefixes this redaction rule
+/// names, and the `xprv` counterpart as a defence-in-depth check - the
+/// server already refuses an `xprv` on its version byte before it is ever
+/// stored, so this is belt-and-suspenders, not the primary guard.
+#[test]
+fn redacts_extended_key_variants() {
+    let tpub = "tpub6DCoCpSuQZB2jawqnGMEPS63ePKWkwWPH4TU45Q7LPXWuNd8TMtVxRrgjtEshuqpK3mdhaWHPFsBngh5GFZaM6si3yZdUsT8ddYM3PwnATt";
+    let vpub = "vpub6DCoCpSuQZB2jawqnGMEPS63ePKWkwWPH4TU45Q7LPXWuNd8TMtVxRrgjtEshuqpK3mdhaWHPFsBngh5GFZaM6si3yZdUsT8ddYM3PwnATt";
+    let upub = "upub6DCoCpSuQZB2jawqnGMEPS63ePKWkwWPH4TU45Q7LPXWuNd8TMtVxRrgjtEshuqpK3mdhaWHPFsBngh5GFZaM6si3yZdUsT8ddYM3PwnATt";
+    let xprv = "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi";
+    for key in [tpub, vpub, upub, xprv] {
+        let out = redact_secrets(key);
+        assert!(!out.contains(key), "{key} leaked: {out}");
+        assert!(
+            out.contains("[redacted-extended-key]"),
+            "{key} not redacted: {out}"
+        );
+    }
+}
+
+/// The bare field name must survive - this codebase's own error messages say
+/// things like "invalid xpub depth" and "failed to parse wallet key xpub"
+/// constantly, and the length floor is the only thing standing between this
+/// rule and redacting every one of them into illegibility.
+#[test]
+fn the_bare_field_name_is_not_redacted() {
+    let out = redact_secrets("invalid xpub: failed to parse wallet key tpub, got depth error");
+    assert_eq!(
+        out,
+        "invalid xpub: failed to parse wallet key tpub, got depth error"
+    );
+}
+
 #[test]
 fn redacts_jwt() {
     let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3jVmNHl0w5N";
