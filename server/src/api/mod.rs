@@ -503,23 +503,6 @@ where
     app
 }
 
-/// Add every outer HTTP layer `bin/server.rs::main` puts on top of
-/// [`router`]: request tracing, permissive CORS, then the Sentry
-/// performance-tracing pair (a transaction per request, named from the
-/// matched route pattern via `tower-axum-matched-path` rather than the raw
-/// request URI — without it, every distinct invoice/store/etc. id mints its
-/// own transaction name, unbounded cardinality and an unreadable performance
-/// page).
-///
-/// Pulled out of `main` so the integration test in
-/// `server/tests/sentry_transaction_naming.rs` calls this exact function, in
-/// the exact order it adds these layers, instead of hand-copying `.layer()`
-/// calls. An earlier version of this function added only the two Sentry
-/// layers and left `TraceLayer`/`CorsLayer` inline in `main`, ahead of it —
-/// so the test exercised a router `main` never actually serves, and a future
-/// layer inserted between the two call sites in `main` would have regressed
-/// route-pattern naming with nothing to catch it. There is now only one call
-/// site for the full stack, in `main` and in the test alike.
 /// The loopback metrics listener's router: unauthenticated `/metrics` and
 /// nothing else. `server.rs` serves this on `METRICS_HOST:METRICS_PORT`, and
 /// the integration test serves the same function, so the test cannot drift
@@ -538,6 +521,39 @@ where
     )
 }
 
+/// Bind the loopback metrics listener on `addr` (`METRICS_HOST:METRICS_PORT`).
+///
+/// A bind failure is returned, not swallowed: `server.rs` propagates it and
+/// the process exits before serving the API. That is intended. Degrading
+/// instead would leave a server taking invoices with no `/metrics`, which
+/// Prometheus sees only as a failed scrape, indistinguishable from the
+/// process being down, while the API looks healthy. Failing at boot makes the
+/// conflict loud at deploy time. The error names the address and
+/// `METRICS_PORT` so the operator knows which listener to move.
+pub async fn bind_metrics_listener(addr: &str) -> anyhow::Result<tokio::net::TcpListener> {
+    use anyhow::Context as _;
+    tokio::net::TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("failed to bind metrics listener on {addr} (set METRICS_PORT)"))
+}
+
+/// Add every outer HTTP layer `bin/server.rs::main` puts on top of
+/// [`router`]: request tracing, permissive CORS, then the Sentry
+/// performance-tracing pair (a transaction per request, named from the
+/// matched route pattern via `tower-axum-matched-path` rather than the raw
+/// request URI — without it, every distinct invoice/store/etc. id mints its
+/// own transaction name, unbounded cardinality and an unreadable performance
+/// page).
+///
+/// Pulled out of `main` so the integration test in
+/// `server/tests/sentry_transaction_naming.rs` calls this exact function, in
+/// the exact order it adds these layers, instead of hand-copying `.layer()`
+/// calls. An earlier version of this function added only the two Sentry
+/// layers and left `TraceLayer`/`CorsLayer` inline in `main`, ahead of it —
+/// so the test exercised a router `main` never actually serves, and a future
+/// layer inserted between the two call sites in `main` would have regressed
+/// route-pattern naming with nothing to catch it. There is now only one call
+/// site for the full stack, in `main` and in the test alike.
 pub fn with_sentry_performance_tracing(router: Router) -> Router {
     let router = router
         .layer(tower_http::trace::TraceLayer::new_for_http())

@@ -1,9 +1,10 @@
 //! Error-telemetry scrubbing for a Sentry-protocol error telemetry backend.
 //!
 //! agent8.cash is a crypto payment processor, so error payloads must **never**
-//! carry secrets or customer data: wallet/private keys, mnemonics, API keys,
-//! JWTs, bearer tokens, emails, on-chain addresses/hashes, HTTP request bodies,
-//! or per-user identity. [`scrub_event`] is installed as the Sentry
+//! carry secrets or customer data: wallet/private keys, extended public keys
+//! (xpubs), mnemonics, API keys, JWTs, bearer tokens, emails, on-chain
+//! addresses/hashes, HTTP request bodies, or per-user identity.
+//! [`scrub_event`] is installed as the Sentry
 //! `before_send` hook in every binary that initialises Sentry, [`scrub_log`]
 //! as `before_send_log` for the separate structured-logs pipeline, and
 //! [`redact_secrets`] redacts secret-shaped substrings from free-text fields.
@@ -66,6 +67,24 @@ fn rules() -> &'static [(Regex, &'static str)] {
             (build(r"0x[0-9a-fA-F]{40,}"), "[redacted-hex]"),
             // Bare 64-char hex (private keys / hashes without the 0x prefix).
             (build(r"\b[0-9a-fA-F]{64}\b"), "[redacted-hex]"),
+            // BIP-32 extended keys: `xpub`/`tpub`/`vpub`/`upub` (and their
+            // private-key counterparts, `xprv`/`tprv`/`vprv`/`uprv`, refused
+            // everywhere already but redacted here too as defence in depth)
+            // followed by enough base58 to actually be one. A serialized
+            // extended key is 82 bytes before base58check, which encodes to
+            // 111 base58 characters - 107 after the 4-letter prefix - so a
+            // floor of 95 clears every ordinary word (none runs anywhere
+            // close) while still catching a key truncated or garbled in an
+            // error message. An xpub cannot sign - `validate_xpub` already
+            // refuses an `xprv`/`tprv` on the version byte before one is ever
+            // stored - but it still derives every address a merchant is paid
+            // to, so it is scrubbed the same as a spending key: finding it in
+            // a telemetry payload would tell an attacker every address this
+            // merchant will ever receive at.
+            (
+                build(r"\b(?:x|t|v|u)p(?:ub|rv)[1-9A-HJ-NP-Za-km-z]{95,115}\b"),
+                "[redacted-extended-key]",
+            ),
             // Any run of 12+ letter-words, in any script or case — not just
             // lowercase ASCII, and not just BIP-39's English wordlist. This is
             // a shape rule, not a wordlist lookup: it fires on ordinary prose
