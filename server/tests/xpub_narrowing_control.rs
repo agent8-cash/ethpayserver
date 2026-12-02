@@ -28,7 +28,7 @@ use server::api::AuthenticatedCaller;
 use server::api::invoices::{CreateInvoiceRequest, create_invoice};
 use server::services::RedisEVMMonitor;
 use server::state::PgAppState;
-use types::{ChainId, StorePaymentMethodWriter};
+use types::{ChainId, StorePaymentMethodReader, StorePaymentMethodWriter};
 
 /// A fresh, valid, derivable account xpub, distinct from any literal another
 /// test file in this shared-Postgres suite registers: `wallets.xpub` is
@@ -203,8 +203,6 @@ async fn two_invoices_on_one_store_derive_different_addresses() {
 #[tokio::test]
 #[ignore]
 async fn xpub_does_not_leak_from_narrowed_payment_method_reads() {
-    use data_service::StorePaymentMethodReader;
-
     let test_xpub = fresh_xpub("xpub-narrowing-leak");
     let pg = pg_service().await;
     let owner = seed_user(pg.pool()).await;
@@ -247,4 +245,86 @@ async fn xpub_does_not_leak_from_narrowed_payment_method_reads() {
         method.wallet_id.is_some(),
         "narrowed read must still resolve to a wallet"
     );
+}
+
+/// One scenario, run against both `StorePaymentMethod` implementations, so the
+/// in-memory double cannot drift from Postgres on what a read hands back: every
+/// non-deriving path yields `xpub: None`, and only `allocate_derivation`
+/// returns the stored xpub.
+async fn assert_xpub_only_on_derivation<S>(svc: &S, store_id: Uuid, xpub: &str)
+where
+    S: StorePaymentMethodReader + StorePaymentMethodWriter,
+{
+    let chain = ChainId::evm(11_155_111);
+    let created = svc
+        .create_payment_method(store_id, &chain, None, "ETH", 18, Some(xpub))
+        .await
+        .expect("create payment method");
+    assert_eq!(created.xpub, None, "create_payment_method");
+
+    let id = created.id;
+    let reads = [
+        (
+            "get_payment_method",
+            svc.get_payment_method(id)
+                .await
+                .unwrap()
+                .into_iter()
+                .collect::<Vec<_>>(),
+        ),
+        (
+            "get_payment_methods",
+            svc.get_payment_methods(store_id).await.unwrap(),
+        ),
+        (
+            "get_enabled_payment_methods",
+            svc.get_enabled_payment_methods(store_id).await.unwrap(),
+        ),
+        (
+            "get_payment_method_by_chain",
+            svc.get_payment_method_by_chain(store_id, &chain, None)
+                .await
+                .unwrap()
+                .into_iter()
+                .collect(),
+        ),
+        (
+            "find_by_asset_symbol",
+            svc.find_by_asset_symbol(store_id, "ETH").await.unwrap(),
+        ),
+    ];
+    for (path, methods) in reads {
+        assert_eq!(methods.len(), 1, "{path} should find the method");
+        assert_eq!(methods[0].xpub, None, "{path}");
+    }
+
+    let updated = svc
+        .update_payment_method(id, Some(true), None)
+        .await
+        .expect("update payment method");
+    assert_eq!(updated.xpub, None, "update_payment_method");
+
+    let allocation = svc.allocate_derivation(id).await.expect("allocate");
+    assert_eq!(
+        allocation.xpub, xpub,
+        "allocate_derivation returns the stored xpub"
+    );
+}
+
+#[tokio::test]
+async fn in_memory_double_projects_xpub_like_postgres() {
+    let svc = data_service::test_utils::InMemoryDataService::new();
+    assert_xpub_only_on_derivation(&svc, Uuid::new_v4(), &fresh_xpub("xpub-projection-mem")).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn postgres_projects_xpub_only_on_derivation() {
+    let pg = pg_service().await;
+    let owner = seed_user(pg.pool()).await;
+    let store = Store::new(format!("store-{}", Uuid::new_v4()), UserId(owner));
+    pg.create_store_owned_by(&store, UserId(owner))
+        .await
+        .expect("seed store");
+    assert_xpub_only_on_derivation(&pg, store.id.0, &fresh_xpub("xpub-projection-pg")).await;
 }
