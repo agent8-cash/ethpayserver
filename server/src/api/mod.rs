@@ -168,6 +168,9 @@ where
         .route("/{store_id}/settlement-tolerance", get(stores::get_settlement_tolerance::<A>))
         .route("/{store_id}/settlement-tolerance", put(stores::set_settlement_tolerance::<A>))
         .route("/{store_id}/settlement-tolerance", delete(stores::delete_settlement_tolerance::<A>))
+        .route("/{store_id}/limits", get(stores::get_store_limits::<A>))
+        .route("/{store_id}/limits", put(stores::set_store_limits::<A>))
+        .route("/{store_id}/limits", delete(stores::delete_store_limits::<A>))
         // Payouts
         .route("/{store_id}/payouts", get(payouts::list_payouts::<A>))
         .route("/{store_id}/payouts", post(payouts::create_payout::<A>))
