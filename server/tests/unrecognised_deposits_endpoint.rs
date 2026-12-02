@@ -110,7 +110,7 @@ fn app_state(data_service: Arc<PgDataService>) -> PgAppState<UnusedSessionServic
 
 #[tokio::test]
 #[ignore]
-async fn a_recorded_wrong_token_deposit_is_visible_on_the_invoice_and_does_not_credit_it() {
+async fn a_view_invoices_key_is_allowed_to_see_a_wrong_token_deposit_that_does_not_credit_it() {
     let pg = pg_service().await;
     let owner = seed_user(pg.pool()).await;
     let store_id = seed_store(pg.pool(), owner).await;
