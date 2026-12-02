@@ -4,8 +4,9 @@
 //! that never makes a real connection. This is the equivalent for the WS
 //! subscription side: one `ws_url` with no fallback meant that once that
 //! provider's subscription went silently stale, every resubscribe just
-//! reconnected to the same broken endpoint, forever (the chain this ticket
-//! actually guards: AG8-919/#607's unsolved silent-stall failure mode).
+//! reconnected to the same broken endpoint, forever (the failure mode this
+//! guards: a half-open socket that subscribes fine, then silently stops
+//! delivering blocks with no error).
 //!
 //! No mock-WS crate is in this workspace's dep tree for this, so each server
 //! is a minimal hand-rolled one (same `tokio_tungstenite` pattern as
@@ -190,8 +191,8 @@ async fn a_silently_stalled_subscription_fails_over_with_no_gap_or_duplicate() {
     let b_addr = b_listener.local_addr().expect("addr b");
 
     // Provider A: subscribes fine, delivers block 100, then goes silent -
-    // the actual shape of AG8-919/#607's failure (socket stays open, no
-    // error, nothing further ever arrives).
+    // the silent-stall shape (socket stays open, no error, nothing further
+    // ever arrives).
     tokio::spawn(async move {
         let mut ws = accept_and_subscribe(&a_listener).await;
         send_block(&mut ws, 100).await;
