@@ -564,6 +564,27 @@ Unique indexes:
 
 - `idx_store_invites_pending`: UNIQUE (store_id, email) WHERE accepted_at IS NULL
 
+### `store_limits`
+
+| Column | Type | Nullable | Default |
+|---|---|---|---|
+| `store_id` | UUID | no |  |
+| `max_invoice_amount` | NUMERIC(78,18) | yes |  |
+| `daily_volume_cap` | NUMERIC(78,18) | yes |  |
+| `created_at` | TIMESTAMPTZ | no | `NOW()` |
+| `updated_at` | TIMESTAMPTZ | no | `NOW()` |
+
+Constraints:
+
+- `store_limits_daily_volume_cap_check`: CHECK (daily_volume_cap > 0)
+- `store_limits_max_invoice_amount_check`: CHECK (max_invoice_amount > 0)
+- `store_limits_pkey`: PRIMARY KEY (store_id)
+- `store_limits_store_id_fkey`: FOREIGN KEY (store_id) REFERENCES stores (id) ON DELETE CASCADE
+
+Unique indexes:
+
+- none
+
 ### `store_payment_methods`
 
 | Column | Type | Nullable | Default |

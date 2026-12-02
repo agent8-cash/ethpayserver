@@ -5,6 +5,7 @@
 
 mod crud;
 mod invites;
+mod limits;
 mod members;
 mod payment_methods;
 mod settings;
@@ -16,6 +17,7 @@ mod webhooks;
 // Re-export all handlers and types for route registration.
 pub use crud::*;
 pub use invites::*;
+pub use limits::*;
 pub use members::*;
 pub use payment_methods::*;
 pub use settings::*;

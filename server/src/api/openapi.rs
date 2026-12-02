@@ -70,6 +70,9 @@ use super::{
         stores::get_settlement_tolerance,
         stores::set_settlement_tolerance,
         stores::delete_settlement_tolerance,
+        stores::get_store_limits,
+        stores::set_store_limits,
+        stores::delete_store_limits,
         // Payouts (merchant-recorded; this server never sends funds)
         payouts::create_payout,
         payouts::list_payouts,
@@ -187,6 +190,8 @@ use super::{
         stores::RotationEntry,
         stores::SettlementToleranceResponse,
         stores::SetSettlementToleranceRequest,
+        stores::StoreLimitsResponse,
+        stores::SetStoreLimitsRequest,
         stores::TokenPolicyResponse,
         stores::SetTokenPolicyRequest,
         stores::TokenPolicyEntryPayload,
