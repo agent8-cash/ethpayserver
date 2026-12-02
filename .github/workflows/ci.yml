@@ -78,6 +78,7 @@ jobs:
         run: ./scripts/check-lockfile-current.test.sh
 
       - name: Install mold linker
+        if: always()
         run: |
           # apt on hosted runners hangs often enough to matter: a stuck
           # `apt-get update` held the pipeline for 30+ minutes against a
@@ -341,10 +342,24 @@ jobs:
       # drift while two other browser jobs floated, and the scheduled E2E died
       # in `playwright install` for six days with nothing comparing them.
       - name: Every job names its runner image
+        if: always()
         run: ./scripts/check-runner-pin.sh
 
       - name: Runner-pin guard self-test
+        if: always()
         run: ./scripts/check-runner-pin-selftest.sh
+
+      # Every step in this job must be if: always() (unnamed uses: setup steps
+      # aside). An installer left on the default is skipped by any earlier
+      # failure, and the always() self-test that needs it then fails with a
+      # missing-tool message that hides the real failure.
+      - name: Every lint step runs even after a failure
+        if: always()
+        run: ./scripts/check-always-guards.sh
+
+      - name: Always-guard self-test
+        if: always()
+        run: ./scripts/check-always-guards-selftest.sh
 
       - name: Format check
         if: always()
