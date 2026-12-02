@@ -1,35 +1,32 @@
 //! Redis-backed response cache and the in-flight lock.
 
-use axum::{
-    body::Body,
-    extract::Request,
-    http::StatusCode,
-    middleware::Next,
-    response::{IntoResponse, Response},
-};
+//!
+//! This is the transport-neutral half of idempotency: it knows Redis keys,
+//! request hashes and cached bytes, never an HTTP request or response, so a
+//! non-HTTP caller (a plugin host call) composes `acquire_lock` ->
+//! `cache_lookup` -> `cache_store` the same way the HTTP middleware does.
+
 use serde::{Deserialize, Serialize};
 
-use super::config::{LOCK_TTL_SECS, MAX_RESPONSE_BODY};
-use super::headers::collect_cacheable_headers;
-use super::response::build_replay_response;
+use super::config::LOCK_TTL_SECS;
 
 /// Cached response stored in Redis.
 #[derive(Serialize, Deserialize)]
-pub(super) struct CachedResponse {
+pub(crate) struct CachedResponse {
     /// SHA-256 hash of the original request (method + path + body).
-    pub(super) request_hash: String,
+    pub(crate) request_hash: String,
     /// HTTP status code.
-    pub(super) status: u16,
+    pub(crate) status: u16,
     /// Response body bytes.
-    pub(super) body: Vec<u8>,
+    pub(crate) body: Vec<u8>,
     /// Response headers as (name, value) pairs. Non-UTF8 values are dropped on cache.
     #[serde(default)]
-    pub(super) headers: Vec<(String, String)>,
+    pub(crate) headers: Vec<(String, String)>,
 }
 /// Outcome of a cache GET.
-pub(super) enum CacheLookup {
+pub(crate) enum ReplayLookup {
     /// Same key + same body → replay the cached response.
-    Replay(Response),
+    Replay(CachedResponse),
     /// Same key + different body → 409.
     Conflict,
     /// No cached entry (or entry was malformed and treated as miss).
@@ -39,35 +36,35 @@ pub(super) enum CacheLookup {
 }
 
 /// Look up a cached response and classify it against the current request hash.
-pub(super) async fn cache_lookup(
+pub(crate) async fn cache_lookup(
     conn: &mut redis::aio::MultiplexedConnection,
     cache_key: &str,
     request_hash: &str,
-) -> CacheLookup {
+) -> ReplayLookup {
     let cached: Option<Vec<u8>> = match redis::cmd("GET").arg(cache_key).query_async(conn).await {
         Ok(v) => v,
         Err(e) => {
             super::record_health(false);
-            return CacheLookup::Error(e);
+            return ReplayLookup::Error(e);
         }
     };
     super::record_health(true);
     let Some(bytes) = cached else {
-        return CacheLookup::Miss;
+        return ReplayLookup::Miss;
     };
     let Ok(entry) = serde_json::from_slice::<CachedResponse>(&bytes) else {
         // Malformed cache entry — treat as miss so the handler runs fresh.
-        return CacheLookup::Miss;
+        return ReplayLookup::Miss;
     };
     if entry.request_hash == request_hash {
-        CacheLookup::Replay(build_replay_response(&entry))
+        ReplayLookup::Replay(entry)
     } else {
-        CacheLookup::Conflict
+        ReplayLookup::Conflict
     }
 }
 
 /// Outcome of a lock acquisition attempt.
-pub(super) enum LockAcquisition {
+pub(crate) enum LockAcquisition {
     /// Lock acquired successfully — proceed with request.
     Acquired,
     /// Another request is in-flight with the same idempotency key.
@@ -79,7 +76,7 @@ pub(super) enum LockAcquisition {
 /// Try to acquire the in-flight lock via `SET NX EX`. On Redis errors,
 /// returns `LockAcquisition::Error` rather than allowing the request to
 /// proceed unsafely — invoices must be protected by strict idempotency.
-pub(super) async fn acquire_lock(
+pub(crate) async fn acquire_lock(
     conn: &mut redis::aio::MultiplexedConnection,
     lock_key: &str,
 ) -> LockAcquisition {
@@ -110,53 +107,27 @@ pub(super) async fn acquire_lock(
 
 /// Release the in-flight lock. Best-effort — errors are ignored because the
 /// lock will self-expire via TTL.
-pub(super) async fn release_lock(conn: &mut redis::aio::MultiplexedConnection, lock_key: &str) {
+pub(crate) async fn release_lock(conn: &mut redis::aio::MultiplexedConnection, lock_key: &str) {
     let _: Result<(), _> = redis::cmd("DEL").arg(lock_key).query_async(conn).await;
 }
 
-/// Run the downstream handler, then cache the response if it's a 2xx.
-/// In all exit paths the in-flight lock is released.
-pub(super) async fn handle_and_cache(
-    mut conn: redis::aio::MultiplexedConnection,
-    cache_key: String,
-    lock_key: String,
-    request_hash: String,
+/// Store `cached` under `cache_key` for `ttl_secs`, then release the
+/// in-flight lock. Best-effort like `release_lock`: a failed SETEX only
+/// means the next retry runs the handler again.
+pub(crate) async fn cache_store(
+    conn: &mut redis::aio::MultiplexedConnection,
+    cache_key: &str,
+    lock_key: &str,
     ttl_secs: u64,
-    req: Request,
-    next: Next,
-) -> Response {
-    let response = next.run(req).await;
-
-    if !response.status().is_success() {
-        release_lock(&mut conn, &lock_key).await;
-        return response;
-    }
-
-    let (resp_parts, resp_body) = response.into_parts();
-    let resp_bytes = match axum::body::to_bytes(resp_body, MAX_RESPONSE_BODY).await {
-        Ok(b) => b,
-        Err(_) => {
-            release_lock(&mut conn, &lock_key).await;
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-    };
-
-    let entry = CachedResponse {
-        request_hash,
-        status: resp_parts.status.as_u16(),
-        body: resp_bytes.to_vec(),
-        headers: collect_cacheable_headers(&resp_parts.headers),
-    };
-
-    if let Ok(json) = serde_json::to_vec(&entry) {
+    cached: &CachedResponse,
+) {
+    if let Ok(json) = serde_json::to_vec(cached) {
         let _: Result<(), _> = redis::cmd("SETEX")
-            .arg(&cache_key)
+            .arg(cache_key)
             .arg(ttl_secs)
             .arg(&json)
-            .query_async(&mut conn)
+            .query_async(conn)
             .await;
     }
-    release_lock(&mut conn, &lock_key).await;
-
-    Response::from_parts(resp_parts, Body::from(resp_bytes))
+    release_lock(conn, lock_key).await;
 }

@@ -41,6 +41,11 @@ pub mod services;
 pub mod state;
 pub mod tracing_init;
 
+/// The transport-neutral idempotent-replay cache (see `api::idempotency::seam`).
+// Only tests reach it until a non-HTTP caller adopts it.
+#[allow(unused_imports)]
+pub(crate) use api::idempotency::seam as idempotency;
+
 pub use config::Config;
 pub use services::{
     ArtifactError, ChainHealthMetricsConfig, ChainHealthMetricsService, CleanupConfig,
