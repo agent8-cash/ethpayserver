@@ -31,8 +31,9 @@ use data_service::store_creation::StoreCreationWriter;
 use rates::NoOpRateProvider;
 use server::api::StoreScopedUser;
 use server::api::stores::{
-    SetSettlementToleranceRequest, delete_settlement_tolerance, get_settlement_tolerance,
-    get_store_settings, set_settlement_tolerance,
+    SetSettlementToleranceRequest, SetStoreLimitsRequest, delete_settlement_tolerance,
+    delete_store_limits, get_settlement_tolerance, get_store_limits, get_store_settings,
+    set_settlement_tolerance, set_store_limits,
 };
 use server::state::PgAppState;
 
@@ -382,4 +383,78 @@ async fn a_key_scoped_to_modify_settings_can_clear_the_settlement_tolerance() {
         "a key scoped to canmodifystoresettings must be admitted: {:?}",
         result.err()
     );
+}
+
+fn store_limits_request() -> axum::Json<SetStoreLimitsRequest> {
+    axum::Json(SetStoreLimitsRequest {
+        max_invoice_amount: Some("100".to_string()),
+        daily_volume_cap: None,
+    })
+}
+
+/// Store value caps are store-settings authority: a key that could lift them
+/// could let a store take more than its owner allowed. Refused on all three
+/// handlers for a key not scoped to modify settings.
+#[tokio::test]
+#[ignore]
+async fn a_key_scoped_to_create_invoice_is_refused_on_the_store_limits() {
+    let pg = pg_service().await;
+    let owner = seed_user(pg.pool()).await;
+    let store = Store::new(format!("store-{}", Uuid::new_v4()), UserId(owner));
+    pg.create_store_owned_by(&store, UserId(owner))
+        .await
+        .expect("seed store owned by user");
+    let state = app_state(Arc::new(pg));
+    let key = || {
+        StoreScopedUser(
+            user_info(owner),
+            Some(vec![Policies::STORE_CREATE_INVOICE.to_string()]),
+        )
+    };
+
+    let got = get_store_limits(key(), State(state.clone()), Path(store.id.0)).await;
+    assert_eq!(got.err(), Some(StatusCode::FORBIDDEN), "get");
+    let set = set_store_limits(
+        key(),
+        State(state.clone()),
+        Path(store.id.0),
+        store_limits_request(),
+    )
+    .await;
+    assert_eq!(set.err(), Some(StatusCode::FORBIDDEN), "set");
+    let deleted = delete_store_limits(key(), State(state), Path(store.id.0)).await;
+    assert_eq!(deleted.err(), Some(StatusCode::FORBIDDEN), "delete");
+}
+
+/// The admitting direction, so the refusal above cannot pass by refusing
+/// everything.
+#[tokio::test]
+#[ignore]
+async fn a_key_scoped_to_modify_settings_can_use_the_store_limits() {
+    let pg = pg_service().await;
+    let owner = seed_user(pg.pool()).await;
+    let store = Store::new(format!("store-{}", Uuid::new_v4()), UserId(owner));
+    pg.create_store_owned_by(&store, UserId(owner))
+        .await
+        .expect("seed store owned by user");
+    let state = app_state(Arc::new(pg));
+    let key = || {
+        StoreScopedUser(
+            user_info(owner),
+            Some(vec![Policies::STORE_MODIFY_SETTINGS.to_string()]),
+        )
+    };
+
+    let set = set_store_limits(
+        key(),
+        State(state.clone()),
+        Path(store.id.0),
+        store_limits_request(),
+    )
+    .await;
+    assert!(set.is_ok(), "set: {:?}", set.err());
+    let got = get_store_limits(key(), State(state.clone()), Path(store.id.0)).await;
+    assert!(got.is_ok(), "get: {:?}", got.err());
+    let deleted = delete_store_limits(key(), State(state), Path(store.id.0)).await;
+    assert_eq!(deleted.ok(), Some(StatusCode::NO_CONTENT), "delete");
 }

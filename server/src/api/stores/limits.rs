@@ -65,7 +65,7 @@ fn parse_cap(raw: &str) -> Result<String, StatusCode> {
     Ok(value.to_string())
 }
 
-async fn authorize<A>(
+async fn authorize_store_limits<A>(
     state: &PgAppState<A>,
     user: &auth::UserInfo,
     key_scope: Option<&[String]>,
@@ -110,7 +110,7 @@ pub async fn get_store_limits<A>(
 where
     A: SessionService + 'static,
 {
-    authorize(&state, &user, key_scope.as_deref(), store_id).await?;
+    authorize_store_limits(&state, &user, key_scope.as_deref(), store_id).await?;
     let limits = StoreLimitsReader::get_store_limits(&*state.data_service, store_id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -144,7 +144,7 @@ pub async fn set_store_limits<A>(
 where
     A: SessionService + 'static,
 {
-    authorize(&state, &user, key_scope.as_deref(), store_id).await?;
+    authorize_store_limits(&state, &user, key_scope.as_deref(), store_id).await?;
 
     // Validate both before writing either, so a bad value changes nothing.
     let max_invoice_amount = req
@@ -191,7 +191,7 @@ pub async fn delete_store_limits<A>(
 where
     A: SessionService + 'static,
 {
-    authorize(&state, &user, key_scope.as_deref(), store_id).await?;
+    authorize_store_limits(&state, &user, key_scope.as_deref(), store_id).await?;
     StoreLimitsWriter::clear_store_limits(&*state.data_service, store_id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
