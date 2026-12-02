@@ -8,8 +8,12 @@
 //! - `public_router_metrics_still_requires_admin`: the public router
 //!   (`api::router`) still gates `/metrics` behind `AdminAuth`. Without that
 //!   gate, business counts would be published to anyone who reaches the API.
+//! - `metrics_bind_failure_is_an_error_naming_the_port`: a taken metrics port
+//!   makes `api::bind_metrics_listener` (what `server.rs` calls) return an
+//!   error, so startup aborts rather than running without `/metrics`.
 //!
-//! Needs `DATABASE_URL`; runs in CI's `--run-ignored` step.
+//! The first two need `DATABASE_URL` and run in CI's `--run-ignored` step;
+//! the bind test needs no database and runs in the normal pass.
 
 use std::sync::{Arc, Once};
 use std::time::Duration;
@@ -135,4 +139,31 @@ async fn public_router_metrics_still_requires_admin() {
         !body.contains("ethpayserver_"),
         "public /metrics leaked metric output without auth"
     );
+}
+
+/// A taken metrics port is a startup error, not a silently skipped listener:
+/// `server.rs` propagates `bind_metrics_listener`'s error with `?`, so the
+/// process exits. The message must name the address and `METRICS_PORT`.
+#[tokio::test]
+async fn metrics_bind_failure_is_an_error_naming_the_port() {
+    let occupied = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind occupying listener");
+    let addr = occupied.local_addr().expect("local addr").to_string();
+
+    let err = api::bind_metrics_listener(&addr)
+        .await
+        .expect_err("binding a port already in use must fail");
+    let msg = format!("{err:#}");
+    assert!(msg.contains(&addr), "error should name the address: {msg}");
+    assert!(
+        msg.contains("METRICS_PORT"),
+        "error should point at METRICS_PORT: {msg}"
+    );
+
+    // And a free port binds, so the helper is not just always failing.
+    let ok = api::bind_metrics_listener("127.0.0.1:0")
+        .await
+        .expect("free port binds");
+    assert!(ok.local_addr().expect("local addr").ip().is_loopback());
 }
