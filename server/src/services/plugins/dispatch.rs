@@ -559,4 +559,4 @@ pub fn own_store_payment_reporting(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

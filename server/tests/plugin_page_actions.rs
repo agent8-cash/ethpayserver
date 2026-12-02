@@ -244,3 +244,106 @@ async fn empty_action_id_returns_bad_request() {
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
+
+/// A wasm plugin whose `handle_action` answers `json` verbatim from a data
+/// segment - the direction a real plugin uses the wire contract.
+fn answering_action(json: &str) -> Vec<u8> {
+    let escaped = json.replace('"', "\\\"");
+    let len = json.len();
+    wat::parse_str(format!(
+        r#"
+        (module
+            (memory (export "memory") 1)
+            (data (i32.const 0) "{escaped}")
+            (global $next (mut i32) (i32.const 1024))
+            (func (export "alloc") (param $len i32) (result i32)
+                (local $ptr i32)
+                (local.set $ptr (global.get $next))
+                (global.set $next (i32.add (global.get $next) (local.get $len)))
+                (local.get $ptr))
+            (func (export "handle_action") (param $ptr i32) (param $len i32) (result i64)
+                (i64.extend_i32_u (i32.const {len})))
+        )
+        "#
+    ))
+    .unwrap()
+}
+
+/// POSTs an action to an installed, loaded plugin whose answer carries
+/// `effect`, through the production router, and returns the JSON the client
+/// receives.
+async fn action_response_with_effect(effect: serde_json::Value) -> (String, serde_json::Value) {
+    use payserver_plugin_host::{PluginHost, host_version};
+
+    let pg = Arc::new(pg_service().await);
+    let user_id = seed_user(pg.pool()).await;
+    let token = seed_session_token(pg.pool(), user_id).await;
+    let plugin_id = format!("test.plugin{}", Uuid::new_v4().simple());
+    seed_installed_plugin(pg.pool(), &plugin_id).await;
+
+    let host = PluginHost::new(host_version(), 3, std::time::Duration::from_secs(2));
+    let manifest = format!(
+        "id = \"{plugin_id}\"\nversion = \"0.1.0\"\ndependencies = [\"ethpayserver:^0.1\"]\nkind = \"action\"\nui_schema = 1\n"
+    )
+    .parse()
+    .unwrap();
+    let answer = json!({"success": true, "effect": effect})
+        .to_string()
+        .replace("PLUGIN", &plugin_id);
+    host.register(manifest, &answering_action(&answer)).unwrap();
+
+    let auth_service = Arc::new(AuthService::with_config(
+        Arc::clone(&pg),
+        AuthConfig::default(),
+    ));
+    let mut state = PgAppState::new(
+        Arc::clone(&pg),
+        auth_service,
+        None::<Arc<RedisEVMMonitor>>,
+        Arc::new(NoOpRateProvider),
+        Arc::new(server::services::email::NoopEmailSender),
+    );
+    state.plugin_host = Some(Arc::new(host));
+    let app = server::api::router(state, false, None, None, None);
+
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!("/plugins/{plugin_id}/page-actions/subscriptions"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"action_id":"cancel"}"#))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (plugin_id, serde_json::from_slice(&body).unwrap())
+}
+
+/// A plugin cannot send a merchant's browser to another origin: the host
+/// drops the effect before the response reaches the client, and the rest of
+/// the plugin's answer still arrives.
+#[tokio::test]
+#[ignore]
+async fn a_navigate_effect_to_an_external_origin_is_refused() {
+    let (_, body) =
+        action_response_with_effect(json!({"type": "navigate", "path": "https://evil.example"}))
+            .await;
+    assert_eq!(body, json!({"success": true}));
+}
+
+/// The check must not regress to "refuse every navigate": one of the
+/// plugin's own pages reaches the client unchanged.
+#[tokio::test]
+#[ignore]
+async fn a_navigate_effect_to_a_hosted_page_path_passes_through() {
+    let (plugin_id, body) = action_response_with_effect(
+        json!({"type": "navigate", "path": "/plugins/PLUGIN/pages/invoices"}),
+    )
+    .await;
+    assert_eq!(
+        body["effect"],
+        json!({"type": "navigate", "path": format!("/plugins/{plugin_id}/pages/invoices")})
+    );
+}

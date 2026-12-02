@@ -57,16 +57,63 @@ pub struct PageAction {
 
 /// An effect the plugin requests after handling an action.
 ///
-/// Shipped now for forward compatibility; validation is deferred to a follow-up.
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+/// A closed set, not a free-form instruction: the client only ever acts on
+/// one of these. `Navigate` is checked by the host before it leaves - see
+/// [`Effect::confined_to`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Effect {
     /// Show a transient message to the user
     Toast { message: String },
-    /// Navigate to a different page
-    Navigate { url: String },
+    /// Navigate to another of this plugin's pages, as
+    /// `/plugins/{id}/pages/{path}`
+    Navigate { path: String },
     /// Refresh the current page
     Refresh,
+}
+
+impl Effect {
+    /// The effect, if `plugin` may ask the client for it.
+    ///
+    /// A plugin's answer is untrusted, and a `Navigate` the client followed
+    /// blindly would let a malicious or buggy plugin send a merchant's
+    /// browser to any origin it liked. So a `Navigate` survives only when it
+    /// names one of the same plugin's own pages - the `/plugins/{id}/pages/`
+    /// family the host serves - and anything else is dropped here, before
+    /// the response reaches the client.
+    #[must_use]
+    pub fn confined_to(self, plugin: &PluginId) -> Option<Self> {
+        let Self::Navigate { path } = &self else {
+            return Some(self);
+        };
+        let page = path
+            .strip_prefix("/plugins/")
+            .and_then(|rest| rest.strip_prefix(plugin.as_str()))
+            .and_then(|rest| rest.strip_prefix("/pages/"));
+        // Segments are plain names only: no empty (`//` is protocol-relative),
+        // no `.`/`..`, and no character that could start a scheme, query,
+        // fragment or backslash-normalised host.
+        let is_page = page.is_some_and(|page| {
+            page.split('/').all(|segment| {
+                !segment.is_empty()
+                    && segment != "."
+                    && segment != ".."
+                    && segment
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            })
+        });
+        if is_page {
+            Some(self)
+        } else {
+            tracing::warn!(
+                plugin_id = %plugin,
+                path = %path,
+                "dropped a page-action navigate effect that leaves the plugin's own pages"
+            );
+            None
+        }
+    }
 }
 
 /// A plugin's response after handling a page action.
@@ -263,7 +310,12 @@ impl WasmPageActionHandler {
             .map_err(|reason| self.action_failed(&request.path, reason))?;
 
         match answer {
-            WirePageActionAnswer::Response(response) => Ok(response),
+            WirePageActionAnswer::Response(mut response) => {
+                response.effect = response
+                    .effect
+                    .and_then(|effect| effect.confined_to(&self.plugin));
+                Ok(response)
+            }
             WirePageActionAnswer::Failed { error } => Err(self.action_failed(&request.path, error)),
         }
     }
@@ -503,5 +555,86 @@ mod tests {
         assert!(json.contains(r#""success":true"#));
         assert!(json.contains(r#""message":"Payment processed""#));
         assert!(json.contains(r#""type":"refresh""#));
+    }
+
+    /// Runs a real wasm plugin whose `handle_action` answers `effect`, through
+    /// the same handler `POST /plugins/{id}/page-actions/{path}` calls, and
+    /// returns the effect the host lets through.
+    async fn effect_the_host_passes(effect: &str) -> Option<Effect> {
+        use crate::services::plugins::dispatch::tests::{answering, host, manifest};
+
+        let host = host();
+        host.register(
+            manifest("cash.random.billing", "action", None),
+            &answering(
+                HANDLE_ACTION,
+                &format!(r#"{{"success":true,"effect":{effect}}}"#),
+            ),
+        )
+        .unwrap();
+        let handler =
+            WasmPageActionHandler::new(host, PluginId::new("cash.random.billing").unwrap());
+        let request = PageActionRequest {
+            path: "subscriptions".to_string(),
+            action: PageAction {
+                action_id: "cancel".to_string(),
+                data: None,
+            },
+            viewer: Viewer::Merchant,
+            account_id: Some("acct-7".to_string()),
+        };
+        handler.handle_action(&request).await.unwrap().effect
+    }
+
+    /// The whole point: a plugin cannot redirect a merchant's browser off
+    /// this host. Every shape that would leave - an absolute URL, a
+    /// protocol-relative one, a
+    /// `..` climb out of the plugin's pages, another plugin's pages - is
+    /// dropped before the response leaves the host.
+    #[tokio::test]
+    async fn a_navigate_effect_to_an_external_origin_is_refused() {
+        for path in [
+            "https://evil.example",
+            "//evil.example/plugins/cash.random.billing/pages/x",
+            "/plugins/cash.random.billing/pages/../../../logout",
+            "/plugins/cash.random.billing/pages//evil.example",
+            "/plugins/cash.random.billing/pages/",
+            "/plugins/cash.random.billing.evil/pages/x",
+            "/plugins/someone.else/pages/x",
+            "javascript:alert(1)",
+        ] {
+            let effect = format!(r#"{{"type":"navigate","path":"{path}"}}"#);
+            assert_eq!(
+                effect_the_host_passes(&effect).await,
+                None,
+                "{path} must not reach the client"
+            );
+        }
+    }
+
+    /// And the check must not regress to "refuse every navigate": one of the
+    /// plugin's own pages, and the effects that carry no destination, pass
+    /// through unchanged.
+    #[tokio::test]
+    async fn a_navigate_effect_to_a_hosted_page_path_passes_through() {
+        assert_eq!(
+            effect_the_host_passes(
+                r#"{"type":"navigate","path":"/plugins/cash.random.billing/pages/invoices/2026-11"}"#
+            )
+            .await,
+            Some(Effect::Navigate {
+                path: "/plugins/cash.random.billing/pages/invoices/2026-11".to_string()
+            })
+        );
+        assert_eq!(
+            effect_the_host_passes(r#"{"type":"refresh"}"#).await,
+            Some(Effect::Refresh)
+        );
+        assert_eq!(
+            effect_the_host_passes(r#"{"type":"toast","message":"done"}"#).await,
+            Some(Effect::Toast {
+                message: "done".to_string()
+            })
+        );
     }
 }

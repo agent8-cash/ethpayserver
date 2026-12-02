@@ -16,7 +16,7 @@ mod cancel_subscription;
 mod filter;
 mod observers;
 
-fn manifest(id: &str, kind: &str, failure_mode: Option<&str>) -> Manifest {
+pub(crate) fn manifest(id: &str, kind: &str, failure_mode: Option<&str>) -> Manifest {
     let mut toml = format!(
         "id = \"{id}\"\nversion = \"0.1.0\"\ndependencies = [\"ethpayserver:^0.1\"]\nkind = \"{kind}\"\nui_schema = 1\n"
     );
@@ -26,7 +26,7 @@ fn manifest(id: &str, kind: &str, failure_mode: Option<&str>) -> Manifest {
     toml.parse().unwrap()
 }
 
-fn host() -> Arc<PluginHost> {
+pub(crate) fn host() -> Arc<PluginHost> {
     Arc::new(PluginHost::new(
         host_version(),
         3,
@@ -66,7 +66,7 @@ fn trapping(export: &str) -> Vec<u8> {
 /// Answers with `json`, verbatim, from a data segment. This is the only
 /// fixture that exercises the wire contract in the direction a real plugin
 /// uses it.
-fn answering(export: &str, json: &str) -> Vec<u8> {
+pub(crate) fn answering(export: &str, json: &str) -> Vec<u8> {
     let escaped = json.replace('"', "\\\"");
     let len = json.len();
     let text = format!(
