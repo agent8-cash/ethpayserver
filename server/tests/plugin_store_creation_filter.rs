@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! Soft findings from PR #535 (AG8-950), fixed:
+//! Soft findings from the review of the store-creation filter hook, fixed:
 //!
 //! 1. `create_store` read the owner's non-archived store count, asked the
 //!    filter, then inserted - three separate round-trips with nothing
