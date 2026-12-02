@@ -97,7 +97,7 @@ INVOICE=$(curl -s -X POST "$BASE/invoices" \
 INVOICE_ID=$(echo "$INVOICE" | jq -r '.id')
 PAY_TO=$(echo "$INVOICE" | jq -r '.payment_options[0].payment_address')
 echo "invoice: $INVOICE_ID"
-echo "pay $0.0001 ETH to: $PAY_TO"
+echo "pay \$0.0001 ETH to: $PAY_TO"
 ```
 
 `payment_options[].amount` in the raw JSON is the smallest unit (wei for
