@@ -1,0 +1,70 @@
+name: leak-check
+
+# This repository is public. Business and infrastructure details of the hosted
+# service must not land here (homeboy.cloud#63). Only lines ADDED by the PR are
+# checked: what is already in history stays, by decision.
+#
+# Two lists:
+#   - PUBLIC_TERMS below: generic patterns, safe to publish.
+#   - secrets.LEAK_DENYLIST: one extended regex per line, matched
+#     case-insensitively. Holds terms that would leak if written here (account
+#     ids, hosts). PRs from forks don't receive secrets, so for them only the
+#     public list and gitleaks run, and the job says so.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  leak-check:
+    name: leak-check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Denylist on added lines
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          LEAK_DENYLIST: ${{ secrets.LEAK_DENYLIST }}
+          PUBLIC_TERMS: |
+            agent8\.cash
+            random\.cash
+            central-infrastructure
+            payserver-billing
+            agent8-landing
+            arn:aws:[a-z0-9-]*:[a-z0-9-]*:[0-9]{12}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$PUBLIC_TERMS" > /tmp/terms
+          if [ -n "${LEAK_DENYLIST:-}" ]; then
+            printf '%s\n' "$LEAK_DENYLIST" >> /tmp/terms
+          else
+            echo "::warning::LEAK_DENYLIST secret not available (fork PR?): checking public terms only"
+          fi
+          sed -i '/^[[:space:]]*$/d' /tmp/terms
+          # This file names the public terms itself, so it is excluded.
+          git diff --unified=0 "$BASE" HEAD -- . ':(exclude).github/workflows/leak-check.yml' \
+            | awk '/^\+\+\+ /{f=substr($0,7); next} /^\+/{print f": "substr($0,2)}' > /tmp/added
+          if grep -n -i -E -f /tmp/terms /tmp/added > /tmp/hits; then
+            echo "::error::PR adds private/brand references. Remove them (secret-listed matches are not shown):"
+            # Print only file names, so a secret-listed term is never echoed into a public log.
+            cut -d: -f2 /tmp/hits | sort -u
+            exit 1
+          fi
+          echo "no denylisted terms in $(wc -l < /tmp/added) added lines"
+
+      - name: gitleaks on PR commits
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          v=8.30.1
+          curl -sSfL -o /tmp/gl.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${v}/gitleaks_${v}_linux_x64.tar.gz"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gl.tgz" | sha256sum -c -
+          tar -xzf /tmp/gl.tgz -C /tmp gitleaks
+          /tmp/gitleaks git --log-opts="$BASE..HEAD" --redact --no-banner --exit-code 1 .
