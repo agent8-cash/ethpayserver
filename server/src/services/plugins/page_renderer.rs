@@ -13,7 +13,7 @@
 //! # What the plugin is asked, and what it may answer
 //!
 //! ```json
-//! {"path": "subscriptions", "viewer": "merchant"}
+//! {"path": "overview", "viewer": "merchant"}
 //! ```
 //!
 //! and it answers a `PageElement`, or `null` for a path it does not serve.
@@ -364,22 +364,22 @@ mod tests {
 
     /// The viewer must cross as the host's own vocabulary. A plugin matching
     /// on `"merchant"` and receiving `"Merchant"` would fall through to its
-    /// default branch, which for a billing page is the wrong audience.
+    /// default branch, which for a merchant-only page is the wrong audience.
     #[test]
     fn the_request_names_the_viewer_the_way_the_page_vocabulary_does() {
         let json = serde_json::to_string(&WirePageRequest {
-            path: "subscriptions",
+            path: "overview",
             viewer: Viewer::Merchant,
             account_id: Some("acct-7"),
         })
         .unwrap();
         assert_eq!(
             json,
-            r#"{"path":"subscriptions","viewer":"merchant","account_id":"acct-7"}"#
+            r#"{"path":"overview","viewer":"merchant","account_id":"acct-7"}"#
         );
 
         let admin = serde_json::to_string(&WirePageRequest {
-            path: "subscriptions",
+            path: "overview",
             viewer: Viewer::Admin,
             account_id: None,
         })
@@ -420,7 +420,7 @@ mod tests {
     #[test]
     fn a_real_page_never_parses_as_a_failure() {
         let parsed: WirePageAnswer =
-            serde_json::from_str(r#"{"type":"section","title":"Your subscription"}"#).unwrap();
+            serde_json::from_str(r#"{"type":"section","title":"Your account"}"#).unwrap();
         assert!(
             matches!(parsed, WirePageAnswer::Page(Some(PageElement::Section(_)))),
             "a section must parse as a page"
@@ -445,7 +445,7 @@ mod tests {
     #[test]
     fn page_action_request_names_viewer_and_account_correctly() {
         let request = WirePageActionRequest {
-            path: "subscriptions",
+            path: "overview",
             action_id: "cancel",
             data: None,
             viewer: Viewer::Merchant,
@@ -454,7 +454,7 @@ mod tests {
         let json = serde_json::to_string(&request).unwrap();
         assert_eq!(
             json,
-            r#"{"path":"subscriptions","action_id":"cancel","viewer":"merchant","account_id":"acct-7"}"#
+            r#"{"path":"overview","action_id":"cancel","viewer":"merchant","account_id":"acct-7"}"#
         );
 
         let admin_request = WirePageActionRequest {
@@ -474,7 +474,7 @@ mod tests {
     fn page_action_request_with_data_serializes() {
         let data = serde_json::json!({"amount": "100", "reason": "upgrade"});
         let request = WirePageActionRequest {
-            path: "billing",
+            path: "settings",
             action_id: "update_amount",
             data: Some(&data),
             viewer: Viewer::Merchant,
@@ -489,12 +489,12 @@ mod tests {
     /// A successful action response parses correctly.
     #[test]
     fn page_action_success_response_parses() {
-        let json = r#"{"success":true,"message":"Subscription cancelled"}"#;
+        let json = r#"{"success":true,"message":"Request cancelled"}"#;
         let parsed: WirePageActionAnswer = serde_json::from_str(json).unwrap();
         match parsed {
             WirePageActionAnswer::Response(response) => {
                 assert!(response.success);
-                assert_eq!(response.message.as_deref(), Some("Subscription cancelled"));
+                assert_eq!(response.message.as_deref(), Some("Request cancelled"));
             }
             _ => panic!("expected Response, not Failed"),
         }
@@ -503,13 +503,13 @@ mod tests {
     /// A failed action response with reason parses correctly.
     #[test]
     fn page_action_failure_response_parses() {
-        let json = r#"{"success":false,"message":"Cannot cancel","reason":"invoice_pending"}"#;
+        let json = r#"{"success":false,"message":"Cannot cancel","reason":"operation_pending"}"#;
         let parsed: WirePageActionAnswer = serde_json::from_str(json).unwrap();
         match parsed {
             WirePageActionAnswer::Response(response) => {
                 assert!(!response.success);
                 assert_eq!(response.message.as_deref(), Some("Cannot cancel"));
-                assert_eq!(response.reason.as_deref(), Some("invoice_pending"));
+                assert_eq!(response.reason.as_deref(), Some("operation_pending"));
             }
             _ => panic!("expected Response, not Failed"),
         }
