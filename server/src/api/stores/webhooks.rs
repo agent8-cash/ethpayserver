@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use auth::repository::StoreRepository;
 use auth::{SessionService, StoreId};
-use types::{StoreWebhookReader, StoreWebhookWriter};
+use types::{RepositoryResult, StoreWebhook, StoreWebhookReader, StoreWebhookWriter};
 
 use super::super::extractors::StoreScopedUser;
 use super::require_store_settings_permission;
@@ -55,6 +55,63 @@ fn webhook_url_allowed(url: &str, trusted_hosts: &[String]) -> bool {
             parsed.host_str(),
             Some(h) if h == "localhost" || trusted_hosts.iter().any(|t| t == h)
         )
+}
+
+/// Secret for a non-rotating PUT: keep the stored one, mint only on first
+/// configuration. A read error fails closed - minting here would silently
+/// rotate the secret and break every receiver.
+fn keep_or_mint_secret(
+    existing: RepositoryResult<Option<StoreWebhook>>,
+    store_id: Uuid,
+) -> Result<String, StatusCode> {
+    match existing {
+        Ok(Some(webhook)) => Ok(webhook.webhook_secret),
+        Ok(None) => Ok(uuid::Uuid::new_v4().to_string()),
+        Err(e) => {
+            tracing::error!(%store_id, error = %e, "cannot read store webhook; refusing to replace its secret");
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    }
+}
+
+#[cfg(test)]
+mod keep_or_mint_secret_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use types::RepositoryError;
+
+    fn stored(secret: &str) -> StoreWebhook {
+        StoreWebhook {
+            id: Uuid::new_v4(),
+            store_id: Uuid::new_v4(),
+            webhook_url: "https://example.com/hook".to_string(),
+            webhook_secret: secret.to_string(),
+            enabled: true,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        }
+    }
+
+    #[test]
+    fn existing_secret_is_kept() {
+        let got = keep_or_mint_secret(Ok(Some(stored("kept"))), Uuid::new_v4());
+        assert_eq!(got.unwrap(), "kept");
+    }
+
+    #[test]
+    fn first_configuration_mints() {
+        let got = keep_or_mint_secret(Ok(None), Uuid::new_v4()).unwrap();
+        assert!(Uuid::parse_str(&got).is_ok());
+    }
+
+    #[test]
+    fn read_error_fails_closed() {
+        let got = keep_or_mint_secret(
+            Err(RepositoryError::Database("connection reset".to_string())),
+            Uuid::new_v4(),
+        );
+        assert_eq!(got, Err(StatusCode::INTERNAL_SERVER_ERROR));
+    }
 }
 
 #[cfg(test)]
@@ -235,10 +292,10 @@ where
     let secret = if req.rotate_secret {
         uuid::Uuid::new_v4().to_string()
     } else {
-        match StoreWebhookReader::get_webhook(&*state.data_service, store_id).await {
-            Ok(Some(existing)) => existing.webhook_secret,
-            _ => uuid::Uuid::new_v4().to_string(),
-        }
+        keep_or_mint_secret(
+            StoreWebhookReader::get_webhook(&*state.data_service, store_id).await,
+            store_id,
+        )?
     };
     let webhook = StoreWebhookWriter::upsert_webhook(
         &*state.data_service,
