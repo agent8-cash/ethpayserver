@@ -583,9 +583,10 @@ async fn main() -> Result<()> {
         Some(api_key_rate_limiter),
     ));
 
-    // Create metrics listener on loopback (unauthenticated /metrics for Prometheus)
+    // Create metrics listener on loopback (unauthenticated /metrics for Prometheus).
+    // A bind failure aborts startup on purpose; see `api::bind_metrics_listener`.
     let metrics_bind_addr = config.metrics_bind_address();
-    let metrics_listener = TcpListener::bind(&metrics_bind_addr).await?;
+    let metrics_listener = api::bind_metrics_listener(&metrics_bind_addr).await?;
     tracing::info!("Metrics listener bound to http://{}", metrics_bind_addr);
 
     let metrics_router = api::metrics_router(state);
