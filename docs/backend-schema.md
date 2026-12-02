@@ -590,6 +590,35 @@ Unique indexes:
 
 - `idx_store_payment_methods_native`: UNIQUE (store_id, chain_id) WHERE token_address IS NULL
 
+### `store_recurring_invoice_schedules`
+
+| Column | Type | Nullable | Default |
+|---|---|---|---|
+| `id` | UUID | no | `gen_random_uuid()` |
+| `store_id` | UUID | no |  |
+| `customer_email` | VARCHAR(320) | no |  |
+| `amount` | NUMERIC(78,18) | no |  |
+| `currency` | VARCHAR(10) | no |  |
+| `period` | VARCHAR(16) | no |  |
+| `next_due_at` | TIMESTAMPTZ | no |  |
+| `lead_days` | SMALLINT | no | `3` |
+| `status` | VARCHAR(16) | no | `'active'` |
+| `created_at` | TIMESTAMPTZ | no | `NOW()` |
+| `updated_at` | TIMESTAMPTZ | no | `NOW()` |
+
+Constraints:
+
+- `store_recurring_invoice_schedules_amount_check`: CHECK (amount > 0)
+- `store_recurring_invoice_schedules_lead_days_check`: CHECK (lead_days BETWEEN 0 AND 30)
+- `store_recurring_invoice_schedules_period_check`: CHECK (period IN ('weekly', 'monthly', 'quarterly', 'yearly'))
+- `store_recurring_invoice_schedules_pkey`: PRIMARY KEY (id)
+- `store_recurring_invoice_schedules_status_check`: CHECK (status IN ('active', 'paused', 'cancelled'))
+- `store_recurring_invoice_schedules_store_id_fkey`: FOREIGN KEY (store_id) REFERENCES stores (id) ON DELETE CASCADE
+
+Unique indexes:
+
+- none
+
 ### `store_roles`
 
 | Column | Type | Nullable | Default |
