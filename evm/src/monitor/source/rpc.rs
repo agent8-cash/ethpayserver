@@ -14,7 +14,7 @@ use alloy::rpc::types::{Block, BlockNumberOrTag, BlockTransactionsKind, Filter, 
 use async_trait::async_trait;
 use secrecy::{ExposeSecret, SecretString};
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
@@ -66,6 +66,12 @@ pub struct RpcSourceConfig {
     /// rate-limited or out of quota. Empty by default, so a single-provider
     /// config behaves exactly as before.
     pub http_fallback_urls: Vec<SecretString>,
+    /// Additional WS providers tried, in order, after `ws_url`'s subscription
+    /// stalls or disconnects. Independent of `http_fallback_urls` - a chain
+    /// can configure one list, the other, both, or neither. Meaningless (and
+    /// silently ignored, not an error) when `ws_url` is `None` - there is no
+    /// primary WS subscription for a fallback to extend.
+    pub ws_fallback_urls: Vec<SecretString>,
     /// Chain ID (verified on connection).
     pub chain_id: u64,
     /// Maximum reconnection attempts (0 = infinite).
@@ -89,6 +95,7 @@ impl RpcSourceConfig {
             ws_url: Some(SecretString::from(ws_url.into())),
             http_url: SecretString::from(http_url.into()),
             http_fallback_urls: Vec::new(),
+            ws_fallback_urls: Vec::new(),
             chain_id,
             max_reconnect_attempts: 0, // infinite
             reconnect_delay_ms: 5000,
@@ -103,6 +110,7 @@ impl RpcSourceConfig {
             ws_url: None,
             http_url: SecretString::from(http_url.into()),
             http_fallback_urls: Vec::new(),
+            ws_fallback_urls: Vec::new(),
             chain_id,
             max_reconnect_attempts: 0,
             reconnect_delay_ms: 5000,
@@ -119,11 +127,29 @@ impl RpcSourceConfig {
         self
     }
 
+    /// Add ordered WS fallback providers, tried after `ws_url`'s subscription
+    /// stalls or disconnects. No-op (not an error) if `ws_url` is unset.
+    pub fn with_ws_fallbacks(mut self, urls: impl IntoIterator<Item = String>) -> Self {
+        self.ws_fallback_urls = urls.into_iter().map(SecretString::from).collect();
+        self
+    }
+
     /// All configured HTTP providers, primary first.
     fn all_http_urls(&self) -> Vec<SecretString> {
         std::iter::once(self.http_url.clone())
             .chain(self.http_fallback_urls.iter().cloned())
             .collect()
+    }
+
+    /// All configured WS providers, primary first - empty if no primary
+    /// `ws_url` is set, since a fallback list has nothing to extend.
+    fn all_ws_urls(&self) -> Vec<SecretString> {
+        match &self.ws_url {
+            Some(url) => std::iter::once(url.clone())
+                .chain(self.ws_fallback_urls.iter().cloned())
+                .collect(),
+            None => Vec::new(),
+        }
     }
 }
 
@@ -319,6 +345,179 @@ impl HttpProviderPool {
     }
 }
 
+/// One configured WS provider in a [`WsProviderPool`]: its URL plus its own
+/// cooldown clock. Unlike [`ProviderSlot`], there is nothing to cache - a WS
+/// connection is reconnected fresh on every `subscribe`, never reused across
+/// calls.
+struct WsSlot {
+    url: SecretString,
+    cooldown_until: Mutex<Option<Instant>>,
+}
+
+/// An ordered set of WS RPC providers for one chain, with failover.
+///
+/// Mirrors [`HttpProviderPool`]'s sticky-current, two-pass cooldown shape
+/// (not shared code with it - a long-lived stream and a request/response
+/// call are different enough that forcing one abstraction over both is more
+/// likely to hide a bug than prevent one), adapted for the one way a WS
+/// subscription actually fails: not a call returning an error, but
+/// `subscribe` being asked for *again* - either because the connection
+/// genuinely dropped, or because the caller (`ChainMonitor::resubscribe_if_stalled`)
+/// decided the stream had gone silent. Either way, the provider in use is
+/// suspect, so every call after the first puts it in cooldown before trying
+/// anything else - moving the sticky `current` on to whichever provider
+/// answers first, in order, skipping anyone else still cooling down unless
+/// every provider is, at which point cooldowns are ignored rather than
+/// failing outright (a real total outage must still get *a* chance).
+struct WsProviderPool {
+    chain_id: u64,
+    slots: Vec<WsSlot>,
+    current: AtomicUsize,
+    /// Flips to `true` on the first call to `subscribe`. Only after that does
+    /// a call treat the provider it's revisiting as suspect and cool it down
+    /// first - the very first subscribe of a fresh pool has nothing to be
+    /// suspicious of yet.
+    has_subscribed: AtomicBool,
+}
+
+impl WsProviderPool {
+    fn new(urls: Vec<SecretString>, chain_id: u64) -> Self {
+        Self {
+            chain_id,
+            slots: urls
+                .into_iter()
+                .map(|url| WsSlot {
+                    url,
+                    cooldown_until: Mutex::new(None),
+                })
+                .collect(),
+            current: AtomicUsize::new(0),
+            has_subscribed: AtomicBool::new(false),
+        }
+    }
+
+    fn redacted_url(&self, idx: usize) -> String {
+        redact_url(self.slots[idx].url.expose_secret())
+    }
+
+    fn scrub(&self, idx: usize, e: impl std::fmt::Display) -> String {
+        redact_err(e, self.slots[idx].url.expose_secret())
+    }
+
+    fn is_in_cooldown(&self, idx: usize) -> bool {
+        self.slots[idx]
+            .cooldown_until
+            .lock()
+            .unwrap()
+            .is_some_and(|until| Instant::now() < until)
+    }
+
+    fn set_cooldown(&self, idx: usize) {
+        *self.slots[idx].cooldown_until.lock().unwrap() = Some(Instant::now() + PROVIDER_COOLDOWN);
+    }
+
+    fn clear_cooldown(&self, idx: usize) {
+        *self.slots[idx].cooldown_until.lock().unwrap() = None;
+    }
+
+    /// Connect, verify chain ID, and subscribe to new block headers on slot
+    /// `idx`.
+    async fn connect_and_subscribe(
+        &self,
+        idx: usize,
+        conn_cfg: ConnectionConfig,
+    ) -> EvmResult<(
+        RootProvider,
+        alloy::pubsub::Subscription<alloy::rpc::types::Header>,
+    )> {
+        let url = self.slots[idx].url.expose_secret();
+
+        let provider = ProviderBuilder::new()
+            .disable_recommended_fillers()
+            .connect_with_config(url, conn_cfg)
+            .await
+            .map_err(|e| {
+                EvmError::Connection(format!(
+                    "WebSocket connection failed: {}",
+                    self.scrub(idx, e)
+                ))
+            })?;
+
+        let chain_id = provider.get_chain_id().await.map_err(|e| {
+            EvmError::Connection(format!(
+                "failed to verify WS chain ID: {}",
+                self.scrub(idx, e)
+            ))
+        })?;
+        if chain_id != self.chain_id {
+            return Err(EvmError::InvalidChainConfig(format!(
+                "WS chain ID mismatch: expected {}, got {}",
+                self.chain_id, chain_id
+            )));
+        }
+
+        let subscription = provider.subscribe_blocks().await.map_err(|e| {
+            EvmError::Subscription(format!("block subscription failed: {}", self.scrub(idx, e)))
+        })?;
+
+        Ok((provider, subscription))
+    }
+
+    /// Subscribe to new blocks on the first provider that answers, starting
+    /// from `current` - except every call after the first first cools `current`
+    /// down, since being asked to subscribe again means the provider it was on
+    /// is suspect (see the struct doc comment). Returns the slot index that
+    /// succeeded along with the live provider and subscription.
+    async fn subscribe(
+        &self,
+        conn_cfg: ConnectionConfig,
+    ) -> EvmResult<(
+        usize,
+        RootProvider,
+        alloy::pubsub::Subscription<alloy::rpc::types::Header>,
+    )> {
+        let n = self.slots.len();
+        let start = self.current.load(Ordering::SeqCst);
+
+        if self.has_subscribed.swap(true, Ordering::SeqCst) {
+            self.set_cooldown(start);
+        }
+
+        let mut last_err: Option<String> = None;
+        for pass in 0..2 {
+            for i in 0..n {
+                let idx = (start + i) % n;
+                if pass == 0 && self.is_in_cooldown(idx) {
+                    continue;
+                }
+
+                match self.connect_and_subscribe(idx, conn_cfg.clone()).await {
+                    Ok((provider, subscription)) => {
+                        self.current.store(idx, Ordering::SeqCst);
+                        self.clear_cooldown(idx);
+                        return Ok((idx, provider, subscription));
+                    }
+                    Err(e) => {
+                        warn!(
+                            chain_id = self.chain_id,
+                            provider = %self.redacted_url(idx),
+                            error = %e,
+                            "WS provider unavailable, trying next"
+                        );
+                        self.set_cooldown(idx);
+                        last_err = Some(e.to_string());
+                    }
+                }
+            }
+        }
+
+        Err(EvmError::Connection(format!(
+            "no WS provider available out of {n} configured: {}",
+            last_err.unwrap_or_else(|| "unknown error".to_string())
+        )))
+    }
+}
+
 /// Direct RPC connection block source.
 ///
 /// Supports WebSocket subscriptions with HTTP fallback for data fetching.
@@ -327,6 +526,9 @@ pub struct RpcBlockSource {
     config: RpcSourceConfig,
     /// Ordered HTTP providers for this chain, with failover.
     http_providers: Arc<HttpProviderPool>,
+    /// Ordered WS providers for this chain, with failover. `None` when no
+    /// `ws_url` is configured - this source is HTTP-only.
+    ws_providers: Option<Arc<WsProviderPool>>,
     /// Current status.
     status: AtomicU8,
     /// Error message if failed.
@@ -334,20 +536,6 @@ pub struct RpcBlockSource {
 }
 
 impl RpcSourceConfig {
-    /// Render a provider error with this source's endpoints scrubbed out.
-    ///
-    /// Alloy/reqwest embed the endpoint they were given in transport errors, so
-    /// every provider error — not just the connect ones — can carry the API key.
-    /// Going through the config means a new call site cannot miss the WS URL.
-    fn scrub(&self, e: impl std::fmt::Display) -> String {
-        let mut rendered = redact_err(e, self.http_url.expose_secret());
-        if let Some(ws_url) = &self.ws_url {
-            let secret = ws_url.expose_secret();
-            rendered = rendered.replace(secret, &redact_url(secret));
-        }
-        rendered
-    }
-
     /// Translate `max_reconnect_attempts`/`reconnect_delay_ms` into alloy's
     /// [`ConnectionConfig`], so a WS backend that misses a keepalive pong and
     /// drops actually reconnects on the budget this config declares, instead
@@ -389,15 +577,25 @@ impl RpcBlockSource {
         let provider_count = urls.len();
         let http_providers = HttpProviderPool::connect(urls, chain_id).await?;
 
+        // Lazy, unlike the HTTP pool above: no WS connection is made until
+        // `subscribe_blocks` is actually called, same as a single `ws_url`
+        // always has been.
+        let ws_urls = config.all_ws_urls();
+        let ws_provider_count = ws_urls.len();
+        let ws_providers =
+            (!ws_urls.is_empty()).then(|| Arc::new(WsProviderPool::new(ws_urls, chain_id)));
+
         info!(
             chain_id,
             http_providers = provider_count,
+            ws_providers = ws_provider_count,
             "RPC block source created"
         );
 
         Ok(Self {
             config,
             http_providers: Arc::new(http_providers),
+            ws_providers,
             status: AtomicU8::new(STATUS_DISCONNECTED),
             error_message: RwLock::new(None),
         })
@@ -405,57 +603,30 @@ impl RpcBlockSource {
 
     /// Create a WebSocket block stream.
     async fn create_ws_stream(&self) -> EvmResult<BlockStream> {
-        let ws_url = self
-            .config
-            .ws_url
+        let pool = self
+            .ws_providers
             .as_ref()
             .ok_or_else(|| EvmError::Connection("WebSocket URL not configured".to_string()))?;
 
         self.status.store(STATUS_CONNECTING, Ordering::SeqCst);
 
-        // Connect via WebSocket, with our own reconnect budget rather than
-        // alloy's hardcoded default - see `ws_connection_config`.
-        let ws_provider = ProviderBuilder::new()
-            .disable_recommended_fillers()
-            .connect_with_config(ws_url.expose_secret(), self.config.ws_connection_config())
+        // Tries every configured WS provider, in failover order, with its
+        // own reconnect budget per attempt rather than alloy's hardcoded
+        // default - see `ws_connection_config`. Chain ID is verified inside
+        // the pool for whichever provider it picks.
+        let (idx, ws_provider, subscription) = pool
+            .subscribe(self.config.ws_connection_config())
             .await
-            .map_err(|e| {
+            .inspect_err(|_| {
                 self.status.store(STATUS_DISCONNECTED, Ordering::SeqCst);
-                EvmError::Connection(format!(
-                    "WebSocket connection failed: {}",
-                    redact_err(e, ws_url.expose_secret())
-                ))
             })?;
-
-        // Verify chain ID
-        let chain_id = ws_provider.get_chain_id().await.map_err(|e| {
-            EvmError::Connection(format!(
-                "failed to verify WS chain ID: {}",
-                self.config.scrub(e)
-            ))
-        })?;
-
-        if chain_id != self.config.chain_id {
-            return Err(EvmError::InvalidChainConfig(format!(
-                "WS chain ID mismatch: expected {}, got {}",
-                self.config.chain_id, chain_id
-            )));
-        }
 
         self.status.store(STATUS_CONNECTED, Ordering::SeqCst);
         info!(
-            chain_id,
-            ws_url = %redact_url(ws_url.expose_secret()),
+            chain_id = self.config.chain_id,
+            ws_url = %pool.redacted_url(idx),
             "WebSocket connected"
         );
-
-        // Subscribe to new blocks (returns headers)
-        let subscription = ws_provider.subscribe_blocks().await.map_err(|e| {
-            EvmError::Subscription(format!(
-                "block subscription failed: {}",
-                self.config.scrub(e)
-            ))
-        })?;
 
         let config_chain_id = self.config.chain_id;
 
@@ -976,15 +1147,17 @@ mod tests {
     }
 
     #[test]
-    fn scrub_covers_both_endpoints_not_just_http() {
-        // A WS transport error names the WS URL; scrubbing only http_url would
-        // have let that one through.
-        let config = RpcSourceConfig::with_websocket(
-            "wss://eth-sepolia.g.alchemy.com/v2/alch_wskey",
-            "https://eth-sepolia.g.alchemy.com/v2/alch_httpkey",
+    fn ws_provider_pool_scrub_redacts_its_own_slot_url() {
+        // A WS transport error names the WS URL embedded in it; the pool's
+        // `scrub` must redact that slot's own URL out of it.
+        let pool = WsProviderPool::new(
+            vec![SecretString::from(
+                "wss://eth-sepolia.g.alchemy.com/v2/alch_wskey".to_string(),
+            )],
             11155111,
         );
-        let rendered = config.scrub(
+        let rendered = pool.scrub(
+            0,
             "error sending request for url \
              (wss://eth-sepolia.g.alchemy.com/v2/alch_wskey)",
         );
@@ -995,6 +1168,40 @@ mod tests {
         assert!(
             rendered.contains("eth-sepolia.g.alchemy.com"),
             "host should survive: {rendered}"
+        );
+    }
+
+    #[test]
+    fn all_ws_urls_is_empty_without_a_primary_ws_url() {
+        let config = RpcSourceConfig::http_only("https://eth.llamarpc.com", 1)
+            .with_ws_fallbacks(["wss://fallback.example".to_string()]);
+        assert!(
+            config.all_ws_urls().is_empty(),
+            "a fallback list with no primary ws_url has nothing to extend"
+        );
+    }
+
+    #[test]
+    fn all_ws_urls_puts_the_primary_first() {
+        let config =
+            RpcSourceConfig::with_websocket("wss://primary.example", "https://primary.example", 1)
+                .with_ws_fallbacks([
+                    "wss://fallback-a.example".to_string(),
+                    "wss://fallback-b.example".to_string(),
+                ]);
+
+        let urls: Vec<String> = config
+            .all_ws_urls()
+            .iter()
+            .map(|u| u.expose_secret().to_string())
+            .collect();
+        assert_eq!(
+            urls,
+            vec![
+                "wss://primary.example",
+                "wss://fallback-a.example",
+                "wss://fallback-b.example",
+            ]
         );
     }
 

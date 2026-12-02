@@ -111,6 +111,15 @@ EVMMONITOR_CHAIN_137_RPC_WS=wss://polygon-mainnet.g.alchemy.com/v2/KEY \
 ./target/release/evmmonitor
 ```
 
+Both `_RPC_HTTP` and `_RPC_WS` accept an ordered, comma-separated list of
+additional fallback providers, tried after the primary when it's down,
+rate-limited, or (for WS) has its subscription stall or drop:
+`EVMMONITOR_CHAIN_<id>_RPC_HTTP_FALLBACKS=https://...,https://...` and
+`EVMMONITOR_CHAIN_<id>_RPC_WS_FALLBACKS=wss://...,wss://...`. The two lists
+are independent - a chain can configure one, the other, both, or neither -
+and both are optional; a config with only the primary URLs set behaves
+exactly as if no fallbacks existed.
+
 Or with config file (`evmmonitor.toml`):
 
 ```toml

@@ -3288,6 +3288,7 @@ dependencies = [
  "data-service",
  "dotenvy",
  "evm",
+ "futures-util",
  "hex",
  "k256",
  "metrics",
