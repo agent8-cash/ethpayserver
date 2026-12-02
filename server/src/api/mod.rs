@@ -217,6 +217,10 @@ where
             "/{invoice_id}/settlement-allowance",
             get(invoices::get_invoice_settlement_allowance::<A>),
         )
+        .route(
+            "/{invoice_id}/unrecognised-deposits",
+            get(invoices::get_invoice_unrecognised_deposits::<A>),
+        )
         .route("/{invoice_id}/cancel", post(invoices::cancel_invoice::<A>))
         .route("/{invoice_id}/refund", post(refunds::create_refund::<A>))
         .route("/{invoice_id}/refunds", get(refunds::list_refunds::<A>))

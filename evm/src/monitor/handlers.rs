@@ -101,6 +101,16 @@ impl EventHandler for LoggingHandler {
                     "reorg detected"
                 );
             }
+            MonitorEvent::UnrecognisedDeposit(d) => {
+                tracing::info!(
+                    chain_id = d.chain_id,
+                    invoice_id = %d.invoice_id,
+                    to_address = %d.to_address,
+                    token_address = %d.token_address,
+                    amount = %d.amount,
+                    "unrecognised deposit"
+                );
+            }
             MonitorEvent::MonitorStarted { chain_id } => {
                 tracing::info!(chain_id, "monitor started");
             }
@@ -164,6 +174,7 @@ impl<H: EventHandler> EventHandler for ChainFilter<H> {
             MonitorEvent::PaymentDetected(p) => p.chain_id,
             MonitorEvent::PaymentConfirmed(p) => p.chain_id,
             MonitorEvent::ReorgDetected(r) => r.chain_id,
+            MonitorEvent::UnrecognisedDeposit(d) => d.chain_id,
             MonitorEvent::MonitorStarted { chain_id } => *chain_id,
             MonitorEvent::MonitorStopped { chain_id } => *chain_id,
             MonitorEvent::MonitorError { chain_id, .. } => *chain_id,

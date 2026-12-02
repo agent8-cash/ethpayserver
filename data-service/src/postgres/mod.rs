@@ -28,6 +28,7 @@ mod store_settings;
 mod store_token_policy;
 mod store_webhook;
 mod token;
+mod unrecognised_deposit;
 pub(crate) mod wallet;
 mod wallet_rotation;
 mod watched_address;

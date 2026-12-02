@@ -86,6 +86,7 @@ pub struct InMemoryDataService {
     fail_invoice_reads: AtomicBool,
     fail_payment_reads: AtomicBool,
     fail_payment_writes: AtomicBool,
+    unrecognised_deposits: RwLock<Vec<crate::UnrecognisedDeposit>>,
 }
 
 impl InMemoryDataService {
@@ -691,6 +692,63 @@ impl crate::reorg::ReorgWriter for InMemoryDataService {
             payment.confirmed_at = None;
         }
         Ok(())
+    }
+}
+
+#[async_trait]
+impl crate::unrecognised_deposit::UnrecognisedDepositWriter for InMemoryDataService {
+    async fn record_unrecognised_deposit(
+        &self,
+        deposit: &crate::UnrecognisedDeposit,
+    ) -> RepositoryResult<()> {
+        let mut deposits = self.unrecognised_deposits.write().unwrap();
+        let already_recorded = deposits.iter().any(|d| {
+            d.chain_id == deposit.chain_id
+                && d.tx_hash == deposit.tx_hash
+                && d.log_index == deposit.log_index
+        });
+        if already_recorded {
+            return Ok(());
+        }
+        deposits.push(deposit.clone());
+
+        // Keep only the most recent `MAX_UNRECOGNISED_DEPOSITS_PER_INVOICE`
+        // for this invoice, mirroring the Postgres implementation's cap.
+        let kept_for_invoice = deposits
+            .iter()
+            .filter(|d| d.invoice_id == deposit.invoice_id)
+            .count() as i64;
+        if kept_for_invoice > crate::unrecognised_deposit::MAX_UNRECOGNISED_DEPOSITS_PER_INVOICE {
+            let oldest = deposits
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| d.invoice_id == deposit.invoice_id)
+                .min_by_key(|(_, d)| d.detected_at)
+                .map(|(idx, _)| idx);
+            if let Some(idx) = oldest {
+                deposits.remove(idx);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl crate::unrecognised_deposit::UnrecognisedDepositReader for InMemoryDataService {
+    async fn unrecognised_deposits_for_invoice(
+        &self,
+        invoice_id: &InvoiceId,
+    ) -> RepositoryResult<Vec<crate::UnrecognisedDeposit>> {
+        let mut rows: Vec<_> = self
+            .unrecognised_deposits
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|d| &d.invoice_id == invoice_id)
+            .cloned()
+            .collect();
+        rows.sort_by_key(|d| std::cmp::Reverse(d.detected_at));
+        Ok(rows)
     }
 }
 

@@ -57,6 +57,18 @@ pub fn record_rpc_err(chain_id: u64, method: &str, duration: Duration, error: &E
     .increment(1);
 }
 
+/// Record an ERC-20 transfer that reached a watched invoice address but was
+/// not the token that invoice's payment method expects - visible as a
+/// counter so the volume of wrong-token sends is operationally visible, not
+/// only discoverable by opening one invoice at a time.
+pub fn record_unrecognised_deposit(chain_id: u64) {
+    counter!(
+        "ethpayserver_unrecognised_deposits_total",
+        "chain_id" => chain_id.to_string()
+    )
+    .increment(1);
+}
+
 /// Classify an EvmError into a metrics-friendly error kind.
 fn classify_error(error: &EvmError) -> &'static str {
     let msg = error.to_string().to_lowercase();

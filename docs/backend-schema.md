@@ -780,6 +780,31 @@ Unique indexes:
 
 - none
 
+### `unrecognised_deposits`
+
+| Column | Type | Nullable | Default |
+|---|---|---|---|
+| `id` | UUID | no | `uuid_generate_v4()` |
+| `invoice_id` | VARCHAR(64) | no |  |
+| `chain_id` | CAIP2 | no |  |
+| `to_address` | VARCHAR(42) | no |  |
+| `token_address` | VARCHAR(42) | no |  |
+| `amount` | NUMERIC(78,0) | no |  |
+| `tx_hash` | VARCHAR(66) | no |  |
+| `log_index` | INTEGER | no |  |
+| `from_address` | VARCHAR(42) | no |  |
+| `detected_at` | TIMESTAMPTZ | no | `NOW()` |
+
+Constraints:
+
+- `unique_unrecognised_deposit_log`: UNIQUE (chain_id, tx_hash, log_index)
+- `unrecognised_deposits_invoice_id_fkey`: FOREIGN KEY (invoice_id) REFERENCES invoices (id) ON DELETE CASCADE
+- `unrecognised_deposits_pkey`: PRIMARY KEY (id)
+
+Unique indexes:
+
+- none
+
 ### `user_stores`
 
 | Column | Type | Nullable | Default |

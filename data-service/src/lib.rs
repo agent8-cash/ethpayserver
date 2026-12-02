@@ -31,6 +31,7 @@ pub mod reorg;
 pub mod settlement_tolerance;
 pub mod store_creation;
 pub mod store_invites;
+pub mod unrecognised_deposit;
 pub mod watch_reconciliation;
 pub mod webhook_delivery;
 pub mod webhook_outbox;
@@ -58,6 +59,10 @@ pub use settlement_tolerance::{
     SettlementToleranceReader, SettlementToleranceWriter,
 };
 pub use store_invites::{InviteAcceptance, StoreInviteWriter};
+pub use unrecognised_deposit::{
+    MAX_UNRECOGNISED_DEPOSITS_PER_INVOICE, UnrecognisedDeposit, UnrecognisedDepositReader,
+    UnrecognisedDepositWriter,
+};
 pub use watch_reconciliation::{WatchKey, WatchReconciliation, reconcile};
 pub use webhook_delivery::{
     UpsertDeliveryParams, WebhookDeliveryData, WebhookDeliveryReader, WebhookDeliveryStatus,

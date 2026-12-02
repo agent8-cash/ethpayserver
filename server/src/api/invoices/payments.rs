@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use ::types::{InvoiceId, InvoiceReader, InvoiceStatus, PaymentReader};
 use auth::{SessionService, repository::UserStoreRepository};
-use data_service::PaymentOptionReader;
+use data_service::{PaymentOptionReader, UnrecognisedDepositReader};
 
 use super::{
     InvoiceStatusResponse, ListPaymentsQuery, PaymentListResponse, PaymentResponse, StoreScope,
@@ -355,4 +355,65 @@ where
         source: a.source,
         recorded_at: a.recorded_at.to_rfc3339(),
     })))
+}
+
+/// An ERC-20 transfer that reached this invoice's address but was not the
+/// token its payment method expects. Detection only - never reflected in
+/// `is_paid` or `amount_received`.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct UnrecognisedDepositResponse {
+    pub chain_id: String,
+    pub token_address: String,
+    pub amount: String,
+    pub tx_hash: String,
+    pub from_address: String,
+    pub detected_at: String,
+}
+
+/// List wrong-token deposits recorded against an invoice's address.
+///
+/// User must be a member of the store the invoice belongs to.
+#[utoipa::path(
+    get,
+    path = "/invoices/{invoice_id}/unrecognised-deposits",
+    tag = "invoices",
+    security(("bearer_auth" = [])),
+    params(
+        ("invoice_id" = String, Path, description = "Invoice ID")
+    ),
+    responses(
+        (status = 200, description = "Wrong-token deposits seen for this invoice's address", body = Vec<UnrecognisedDepositResponse>),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Invoice not found"),
+    )
+)]
+pub async fn get_invoice_unrecognised_deposits<A>(
+    StoreScopedUser(user, key_scope): StoreScopedUser,
+    State(state): State<PgAppState<A>>,
+    Path(invoice_id): Path<String>,
+) -> Result<Json<Vec<UnrecognisedDepositResponse>>, StatusCode>
+where
+    A: SessionService + 'static,
+{
+    let id = InvoiceId::from_string(invoice_id);
+    get_invoice_with_permission(&state, &user, key_scope.as_deref(), &id).await?;
+
+    let deposits =
+        UnrecognisedDepositReader::unrecognised_deposits_for_invoice(&*state.data_service, &id)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(Json(
+        deposits
+            .into_iter()
+            .map(|d| UnrecognisedDepositResponse {
+                chain_id: d.chain_id,
+                token_address: d.token_address,
+                amount: d.amount,
+                tx_hash: d.tx_hash,
+                from_address: d.from_address,
+                detected_at: d.detected_at.to_rfc3339(),
+            })
+            .collect(),
+    ))
 }

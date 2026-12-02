@@ -34,6 +34,8 @@
 //!   by `TokenReader::get_by_address` the way a real payment resolves them
 //! - `expected_watch`: `expected_watched_addresses` excludes a still-active
 //!   watch once its invoice resolves, not just once it is deactivated
+//! - `unrecognised_deposit`: wrong-token deposits dedupe across a replayed
+//!   log and the per-invoice cap drops the oldest row, not the newest
 
 mod account_deletion;
 mod account_standing;
@@ -56,6 +58,7 @@ mod refund;
 mod seeded_tokens;
 mod server_settings;
 mod store_creation;
+mod unrecognised_deposit;
 mod wallet;
 mod wallet_migration;
 mod wallet_namespace_migration;
