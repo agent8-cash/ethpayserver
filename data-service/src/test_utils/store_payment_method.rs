@@ -60,6 +60,16 @@ impl InMemoryDataService {
     }
 }
 
+/// What a non-deriving read hands back. Postgres' `row_to_payment_method`
+/// never selects the xpub, so neither may the double; the stored copy stays
+/// for `allocate_derivation`, the one path that returns it.
+fn read_projection(pm: &StorePaymentMethod) -> StorePaymentMethod {
+    StorePaymentMethod {
+        xpub: None,
+        ..pm.clone()
+    }
+}
+
 #[async_trait]
 impl StorePaymentMethodReader for InMemoryDataService {
     async fn get_payment_methods(
@@ -72,7 +82,7 @@ impl StorePaymentMethodReader for InMemoryDataService {
             .unwrap()
             .iter()
             .filter(|pm| pm.store_id == store_id)
-            .cloned()
+            .map(read_projection)
             .collect())
     }
 
@@ -86,7 +96,7 @@ impl StorePaymentMethodReader for InMemoryDataService {
             .unwrap()
             .iter()
             .filter(|pm| pm.store_id == store_id && pm.enabled)
-            .cloned()
+            .map(read_projection)
             .collect())
     }
 
@@ -97,7 +107,7 @@ impl StorePaymentMethodReader for InMemoryDataService {
             .unwrap()
             .iter()
             .find(|pm| pm.id == id)
-            .cloned())
+            .map(read_projection))
     }
 
     async fn get_payment_method_by_chain(
@@ -116,7 +126,7 @@ impl StorePaymentMethodReader for InMemoryDataService {
                     && pm.chain_id == *chain_id
                     && pm.token_address.as_deref() == token_address
             })
-            .cloned())
+            .map(read_projection))
     }
 
     async fn find_by_asset_symbol(
@@ -130,7 +140,7 @@ impl StorePaymentMethodReader for InMemoryDataService {
             .unwrap()
             .iter()
             .filter(|pm| pm.store_id == store_id && pm.asset_symbol == asset_symbol)
-            .cloned()
+            .map(read_projection)
             .collect())
     }
 }
@@ -164,8 +174,9 @@ impl StorePaymentMethodWriter for InMemoryDataService {
             enabled: true,
             created_at: Utc::now(),
         };
-        self.payment_methods.write().unwrap().push(method.clone());
-        Ok(method)
+        let projected = read_projection(&method);
+        self.payment_methods.write().unwrap().push(method);
+        Ok(projected)
     }
 
     async fn update_payment_method(
@@ -185,7 +196,7 @@ impl StorePaymentMethodWriter for InMemoryDataService {
         if let Some(xpub) = xpub {
             method.xpub = Some(xpub.to_string());
         }
-        Ok(method.clone())
+        Ok(read_projection(method))
     }
 
     async fn delete_payment_method(&self, id: Uuid) -> RepositoryResult<()> {
