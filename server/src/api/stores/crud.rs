@@ -198,32 +198,31 @@ where
         .create_store_owned_by(&store, owner_id)
         .await
         .map_err(|e| {
-            // Log the cause. Every one of the five failure paths used to become a
-            // bare 500 with `|_|`, and nothing was written anywhere, so the only
-            // trace was `tower_http ... classification=Status code: 500`.
-            // Diagnosing the real cause took a database inspection.
-            match &e {
-                StoreCreationError::MissingOwnerRole => {
-                    tracing::error!(
-                        owner_id = %owner_id.0,
-                        store_name = %store.name,
-                        "cannot create store: {e}"
-                    );
-                }
-                StoreCreationError::Repository(inner) => {
-                    tracing::error!(
-                        owner_id = %owner_id.0,
-                        store_name = %store.name,
-                        error = %inner,
-                        "cannot create store"
-                    );
-                }
-            }
+            log_store_creation_failure(owner_id, &e);
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         })?;
 
     metrics::record_store_created();
     Ok((StatusCode::CREATED, Json(store_response(store))))
+}
+
+/// Log why `create_store_owned_by` failed. Every one of the five failure paths
+/// used to become a bare 500 with `|_|`, and nothing was written anywhere, so
+/// the only trace was `tower_http ... classification=Status code: 500`.
+/// Diagnosing the real cause took a database inspection.
+///
+/// Takes no `Store`: the store name is merchant-chosen free text (it can carry
+/// a personal or business name) and `owner_id` plus the error identify the
+/// failure without it.
+fn log_store_creation_failure(owner_id: auth::UserId, e: &StoreCreationError) {
+    match e {
+        StoreCreationError::MissingOwnerRole => {
+            tracing::error!(owner_id = %owner_id.0, "cannot create store: {e}");
+        }
+        StoreCreationError::Repository(inner) => {
+            tracing::error!(owner_id = %owner_id.0, error = %inner, "cannot create store");
+        }
+    }
 }
 
 /// Get a store by ID.
@@ -428,4 +427,66 @@ where
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     Ok(Json(store_response(store)))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Buf(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Buf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Buf {
+        type Writer = Buf;
+        fn make_writer(&'a self) -> Buf {
+            self.clone()
+        }
+    }
+
+    fn logged(e: &StoreCreationError) -> (Uuid, String) {
+        let owner = Uuid::new_v4();
+        let buf = Buf::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::ERROR)
+            .with_ansi(false)
+            .with_writer(buf.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            log_store_creation_failure(auth::UserId(owner), e)
+        });
+        let out = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        (owner, out)
+    }
+
+    #[test]
+    fn missing_owner_role_logs_owner_and_cause_but_no_store_name() {
+        let (owner, out) = logged(&StoreCreationError::MissingOwnerRole);
+        assert!(out.contains("ERROR"), "{out}");
+        assert!(out.contains(&format!("owner_id={owner}")), "{out}");
+        assert!(out.contains("cannot create store"), "{out}");
+        assert!(!out.contains("store_name"), "{out}");
+    }
+
+    #[test]
+    fn repository_error_logs_owner_and_error_but_no_store_name() {
+        let (owner, out) = logged(&StoreCreationError::Repository(
+            auth::AuthError::InvalidCredentials,
+        ));
+        assert!(out.contains("ERROR"), "{out}");
+        assert!(out.contains(&format!("owner_id={owner}")), "{out}");
+        assert!(out.contains("error="), "{out}");
+        assert!(!out.contains("store_name"), "{out}");
+    }
 }
