@@ -6,6 +6,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use futures::future::BoxFuture;
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -147,43 +148,6 @@ where
 {
     let owner_id = user.id;
 
-    // Plugins that may refuse store creation are asked before anything is
-    // written. The count is the owner's own non-archived stores, read here
-    // so the filter never works from a figure it was handed earlier. With no
-    // filter installed, this read does not happen.
-    if !state.store_creation_filters.is_empty() {
-        let owned = StoreRepository::get_stores_for_user(&*state.data_service, owner_id)
-            .await
-            .map_err(|e| {
-                tracing::error!(owner_id = %owner_id.0, error = %e, "cannot count stores for store-creation filter");
-                StatusCode::INTERNAL_SERVER_ERROR.into_response()
-            })?;
-        let existing_store_count = owned
-            .iter()
-            .filter(|s| s.owner_id == owner_id && !s.archived)
-            .count();
-        let existing_store_count = u32::try_from(existing_store_count).unwrap_or(u32::MAX);
-
-        if let FilterVerdict::Deny { reason } = run_store_creation_filters(
-            &state.store_creation_filters,
-            StoreCreationFilterRequest {
-                account_id: owner_id,
-                existing_store_count,
-            },
-        )
-        .await
-        {
-            return Err((
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({
-                    "error": "store_creation_blocked",
-                    "message": reason,
-                })),
-            )
-                .into_response());
-        }
-    }
-
     let mut store = Store::new(&req.name, owner_id);
     if let Some(website) = req.website {
         store = store.with_website(&website);
@@ -193,34 +157,79 @@ where
     // neither. These were three sequential writes, each committing on its own,
     // so a failure after the first left a store belonging to nobody - invisible
     // in a UI that lists stores by membership, and undeletable through it.
-    state
-        .data_service
-        .create_store_owned_by(&store, owner_id)
-        .await
-        .map_err(|e| {
+    //
+    // When a plugin may refuse creation, the count it decides against and the
+    // insert happen under one lock inside `create_store_owned_by_if`, rather
+    // than the count being read here (as it used to be) and acted on after
+    // this function has already lost the ability to stop a second, concurrent
+    // call from doing the same: two creates that both read count 0 against a
+    // cap of 1 would otherwise both pass the filter and both insert. With no
+    // filter installed, none of that - the lock, the count, the plugin call -
+    // happens at all.
+    let create_result = if state.store_creation_filters.is_empty() {
+        state
+            .data_service
+            .create_store_owned_by(&store, owner_id)
+            .await
+    } else {
+        let filters = state.store_creation_filters.clone();
+        let decide: Box<dyn FnOnce(u32) -> BoxFuture<'static, Result<(), String>> + Send> =
+            Box::new(move |existing_store_count| {
+                Box::pin(async move {
+                    match run_store_creation_filters(
+                        &filters,
+                        StoreCreationFilterRequest {
+                            account_id: owner_id,
+                            existing_store_count,
+                        },
+                    )
+                    .await
+                    {
+                        FilterVerdict::Allow => Ok(()),
+                        FilterVerdict::Deny { reason } => Err(reason),
+                    }
+                })
+            });
+        state
+            .data_service
+            .create_store_owned_by_if(&store, owner_id, decide)
+            .await
+    };
+
+    create_result.map_err(|e| {
+        match &e {
+            StoreCreationError::Denied(reason) => {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(serde_json::json!({
+                        "error": "store_creation_blocked",
+                        "message": reason,
+                    })),
+                )
+                    .into_response();
+            }
             // Log the cause. Every one of the five failure paths used to become a
             // bare 500 with `|_|`, and nothing was written anywhere, so the only
             // trace was `tower_http ... classification=Status code: 500`.
             // Diagnosing the real cause took a database inspection.
-            match &e {
-                StoreCreationError::MissingOwnerRole => {
-                    tracing::error!(
-                        owner_id = %owner_id.0,
-                        store_name = %store.name,
-                        "cannot create store: {e}"
-                    );
-                }
-                StoreCreationError::Repository(inner) => {
-                    tracing::error!(
-                        owner_id = %owner_id.0,
-                        store_name = %store.name,
-                        error = %inner,
-                        "cannot create store"
-                    );
-                }
+            StoreCreationError::MissingOwnerRole => {
+                tracing::error!(
+                    owner_id = %owner_id.0,
+                    store_name = %store.name,
+                    "cannot create store: {e}"
+                );
             }
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        })?;
+            StoreCreationError::Repository(inner) => {
+                tracing::error!(
+                    owner_id = %owner_id.0,
+                    store_name = %store.name,
+                    error = %inner,
+                    "cannot create store"
+                );
+            }
+        }
+        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+    })?;
 
     metrics::record_store_created();
     Ok((StatusCode::CREATED, Json(store_response(store))))
