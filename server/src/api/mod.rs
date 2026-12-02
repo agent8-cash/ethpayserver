@@ -168,6 +168,12 @@ where
         .route("/{store_id}/settlement-tolerance", get(stores::get_settlement_tolerance::<A>))
         .route("/{store_id}/settlement-tolerance", put(stores::set_settlement_tolerance::<A>))
         .route("/{store_id}/settlement-tolerance", delete(stores::delete_settlement_tolerance::<A>))
+        // Recurring invoice schedules
+        .route("/{store_id}/recurring-schedules", get(stores::list_recurring_schedules::<A>))
+        .route("/{store_id}/recurring-schedules", post(stores::create_recurring_schedule::<A>))
+        .route("/{store_id}/recurring-schedules/{schedule_id}", get(stores::get_recurring_schedule::<A>))
+        .route("/{store_id}/recurring-schedules/{schedule_id}", put(stores::update_recurring_schedule::<A>))
+        .route("/{store_id}/recurring-schedules/{schedule_id}", delete(stores::delete_recurring_schedule::<A>))
         // Payouts
         .route("/{store_id}/payouts", get(payouts::list_payouts::<A>))
         .route("/{store_id}/payouts", post(payouts::create_payout::<A>))
