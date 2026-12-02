@@ -89,6 +89,9 @@ mod sql;
 mod standing;
 mod volume;
 
+#[cfg(test)]
+mod tests;
+
 pub use invoicing::DeferredIssuer;
 pub use notifier::DeferredNotifier;
 pub use standing::DeferredStanding;

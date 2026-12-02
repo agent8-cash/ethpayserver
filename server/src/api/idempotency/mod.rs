@@ -47,6 +47,23 @@ use tokio::sync::OnceCell;
 
 pub use middleware::middleware;
 
+/// The transport-neutral replay cache, for callers that are not axum
+/// middleware. Reached as `crate::idempotency`; the HTTP middleware above is
+/// its other caller, so there is one cache with two front ends.
+// No non-HTTP caller exists yet (plugin host calls adopt it next), so the
+// re-exports are only exercised by tests until then.
+#[allow(unused_imports)]
+pub(crate) mod seam {
+    pub(crate) use super::cache::{
+        CachedResponse, LockAcquisition, ReplayLookup, acquire_lock, cache_lookup, cache_store,
+        release_lock,
+    };
+    pub(crate) use super::config::{
+        CACHE_PREFIX, DEFAULT_TTL_SECS, LOCK_PREFIX, LOCK_TTL_SECS, MAX_KEY_LENGTH,
+    };
+    pub(crate) use super::key::{compute_hash, validate_key_str};
+}
+
 use config::DEFAULT_TTL_SECS;
 
 /// Backoff between connect retries. Fixed rather than exponential: Redis

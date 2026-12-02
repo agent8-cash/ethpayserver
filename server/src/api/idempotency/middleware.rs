@@ -11,12 +11,55 @@ use axum::{
 };
 
 use super::IdempotencyState;
-use super::cache::{CacheLookup, LockAcquisition, acquire_lock, cache_lookup, handle_and_cache};
-use super::config::{CACHE_PREFIX, LOCK_PREFIX, MAX_REQUEST_BODY};
+use super::cache::{
+    CachedResponse, LockAcquisition, ReplayLookup, acquire_lock, cache_lookup, cache_store,
+    release_lock,
+};
+use super::config::{CACHE_PREFIX, LOCK_PREFIX, MAX_REQUEST_BODY, MAX_RESPONSE_BODY};
+use super::headers::collect_cacheable_headers;
 use super::key::{compute_hash, extract_scope, validate_key};
 use super::response::{
-    conflict_response, in_flight_response, invalid_key_response, redis_unavailable_response,
+    build_replay_response, conflict_response, in_flight_response, invalid_key_response,
+    redis_unavailable_response,
 };
+
+/// Run the downstream handler, then cache the response if it's a 2xx.
+/// In all exit paths the in-flight lock is released.
+async fn handle_and_cache(
+    mut conn: redis::aio::MultiplexedConnection,
+    cache_key: String,
+    lock_key: String,
+    request_hash: String,
+    ttl_secs: u64,
+    req: Request,
+    next: Next,
+) -> Response {
+    let response = next.run(req).await;
+
+    if !response.status().is_success() {
+        release_lock(&mut conn, &lock_key).await;
+        return response;
+    }
+
+    let (resp_parts, resp_body) = response.into_parts();
+    let resp_bytes = match axum::body::to_bytes(resp_body, MAX_RESPONSE_BODY).await {
+        Ok(b) => b,
+        Err(_) => {
+            release_lock(&mut conn, &lock_key).await;
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+
+    let entry = CachedResponse {
+        request_hash,
+        status: resp_parts.status.as_u16(),
+        body: resp_bytes.to_vec(),
+        headers: collect_cacheable_headers(&resp_parts.headers),
+    };
+    cache_store(&mut conn, &cache_key, &lock_key, ttl_secs, &entry).await;
+
+    Response::from_parts(resp_parts, Body::from(resp_bytes))
+}
 
 /// Handle the lock acquisition and proceed with request processing.
 #[allow(clippy::too_many_arguments)]
@@ -88,10 +131,10 @@ pub async fn middleware(
     let lock_key = format!("{LOCK_PREFIX}:{scope}:{key_str}");
 
     match cache_lookup(&mut conn, &cache_key, &request_hash).await {
-        CacheLookup::Replay(resp) => return resp,
-        CacheLookup::Conflict => return conflict_response(),
-        CacheLookup::Miss => {}
-        CacheLookup::Error(e) => {
+        ReplayLookup::Replay(cached) => return build_replay_response(&cached),
+        ReplayLookup::Conflict => return conflict_response(),
+        ReplayLookup::Miss => {}
+        ReplayLookup::Error(e) => {
             tracing::error!(error = %e, "Redis GET failed for idempotency cache");
             return redis_unavailable_response();
         }

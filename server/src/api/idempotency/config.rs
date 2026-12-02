@@ -1,7 +1,7 @@
 //! Tunables for the idempotency middleware.
 
 /// Maximum length for idempotency key values.
-pub(super) const MAX_KEY_LENGTH: usize = 255;
+pub(crate) const MAX_KEY_LENGTH: usize = 255;
 
 /// Maximum request body size to buffer (1 MiB).
 ///
@@ -23,13 +23,13 @@ pub(super) const MAX_RESPONSE_BODY: usize = 1024 * 1024;
 /// finishes, a duplicate retry would bypass idempotency — so err on the
 /// side of holding the lock too long rather than too short. Stale locks
 /// self-clear via the TTL once the original handler returns.
-pub(super) const LOCK_TTL_SECS: u64 = 300;
+pub(crate) const LOCK_TTL_SECS: u64 = 300;
 
 /// Redis key prefix for idempotency cache entries.
-pub(super) const CACHE_PREFIX: &str = "idem";
+pub(crate) const CACHE_PREFIX: &str = "idem";
 
 /// Redis key prefix for in-flight locks.
-pub(super) const LOCK_PREFIX: &str = "idem_lock";
+pub(crate) const LOCK_PREFIX: &str = "idem_lock";
 
 /// Default cache TTL: 24 hours.
-pub(super) const DEFAULT_TTL_SECS: u64 = 86400;
+pub(crate) const DEFAULT_TTL_SECS: u64 = 86400;
