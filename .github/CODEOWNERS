@@ -1,7 +1,28 @@
-# Review ownership for CI and the security-gate scripts.
+# Review ownership for CI, the security gates, and key-handling code.
 # Changes to these paths automatically request a review from the owner.
-/.github/workflows/ci.yml @gcannelloni
-/.forgejo/workflows/ci.yml @gcannelloni
+# Keep this list narrow: every pattern here makes its PRs wait for the owner.
+
+# This file: editing it can drop any rule below.
+/.github/CODEOWNERS @gcannelloni
+
+# CI workflows: they decide which gates run and whether they can fail a PR.
+/.github/workflows/ @gcannelloni
+/.forgejo/workflows/ @gcannelloni
+
+# Secret-scan and sensitive-path gates, and their must-fail-first tests.
 /scripts/secret-scan.sh @gcannelloni
 /scripts/secret-scan.test.sh @gcannelloni
 /scripts/sensitive-paths.sh @gcannelloni
+/scripts/sensitive-paths.test.sh @gcannelloni
+/scripts/check-sensitive-keys-agree.sh @gcannelloni
+/scripts/check-sensitive-keys-agree.test.sh @gcannelloni
+
+# Key handling: xpub encryption at rest and xpub derivation.
+/data-service/src/xpub_encryption/ @gcannelloni
+/evm/src/wallet/xpub_deriver.rs @gcannelloni
+/evm/src/bin/derive-xpub.rs @gcannelloni
+
+# Key handling: API-key generation and hashing, webhook signing.
+/server/src/api/api_key_hash.rs @gcannelloni
+/server/src/api/users/key_material.rs @gcannelloni
+/server/src/services/webhook/signing.rs @gcannelloni
