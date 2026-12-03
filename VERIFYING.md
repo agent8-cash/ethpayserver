@@ -44,26 +44,26 @@ TAG=sha-a1b2c3d   # or a release tag such as v0.1.0
 # Server (API + migrations) — add --insecure-ignore-tlog for a sha-* tag,
 # drop it for a release tag (see note above)
 cosign verify \
-  --certificate-identity-regexp "^https://github.com/randomcash/ethpayserver/\.github/workflows/ci\.yml@refs/(heads|tags)/.*$" \
+  --certificate-identity-regexp "^https://github.com/agent8-cash/ethpayserver/\.github/workflows/ci\.yml@refs/(heads|tags)/.*$" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-  ghcr.io/randomcash/ethpayserver:$TAG
+  ghcr.io/agent8-cash/ethpayserver:$TAG
 
 # EVM monitor — same rule
 cosign verify \
-  --certificate-identity-regexp "^https://github.com/randomcash/ethpayserver/\.github/workflows/ci\.yml@refs/(heads|tags)/.*$" \
+  --certificate-identity-regexp "^https://github.com/agent8-cash/ethpayserver/\.github/workflows/ci\.yml@refs/(heads|tags)/.*$" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-  ghcr.io/randomcash/ethpayserver/evmmonitor:$TAG
+  ghcr.io/agent8-cash/ethpayserver/evmmonitor:$TAG
 ```
 
 The checkout client is published from its own repository,
-[payserver-client](https://github.com/randomcash/payserver-client), and signed
+[payserver-client](https://github.com/agent8-cash/payserver-client), and signed
 the same way — note the different identity:
 
 ```sh
 cosign verify \
-  --certificate-identity-regexp "^https://github.com/randomcash/payserver-client/\.github/workflows/ci\.yml@refs/(heads|tags)/.*$" \
+  --certificate-identity-regexp "^https://github.com/agent8-cash/payserver-client/\.github/workflows/ci\.yml@refs/(heads|tags)/.*$" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-  ghcr.io/randomcash/payserver-client:$TAG
+  ghcr.io/agent8-cash/payserver-client:$TAG
 ```
 
 The tag this payserver **tests against** is pinned in `ops/client-image.pin`.
@@ -77,9 +77,9 @@ what you want if you only ever run releases — drop the regex and match exactly
 
 ```sh
 cosign verify \
-  --certificate-identity "https://github.com/randomcash/ethpayserver/.github/workflows/ci.yml@refs/tags/v0.1.0" \
+  --certificate-identity "https://github.com/agent8-cash/ethpayserver/.github/workflows/ci.yml@refs/tags/v0.1.0" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-  ghcr.io/randomcash/ethpayserver:v0.1.0
+  ghcr.io/agent8-cash/ethpayserver:v0.1.0
 ```
 
 ### Tags, digests, and what is actually signed
@@ -91,8 +91,8 @@ signature on that, so verifying by tag is safe — but if you want to remove all
 doubt, verify and deploy by digest:
 
 ```sh
-DIGEST=$(crane digest ghcr.io/randomcash/ethpayserver:$TAG)
-cosign verify ... ghcr.io/randomcash/ethpayserver@$DIGEST
+DIGEST=$(crane digest ghcr.io/agent8-cash/ethpayserver:$TAG)
+cosign verify ... ghcr.io/agent8-cash/ethpayserver@$DIGEST
 ```
 
 Tags follow `sha-<short-sha>` (immutable, one per commit) or a release tag.

@@ -136,8 +136,8 @@ Every CI pipeline tags container images with both the short commit SHA
 and a branch-latest tag:
 
 ```
-ghcr.io/randomcash/ethpayserver:sha-<short_sha>
-ghcr.io/randomcash/ethpayserver:<branch>-latest
+ghcr.io/agent8-cash/ethpayserver:sha-<short_sha>
+ghcr.io/agent8-cash/ethpayserver:<branch>-latest
 ```
 
 The SHA tag is immutable and deterministic — it is the tag used for
@@ -164,11 +164,11 @@ docker inspect ethpayserver_server --format='{{.Config.Image}}'
 cd /path/to/ethpayserver/docker
 
 # Update the image tag in .env or docker-compose override:
-export SERVER_IMAGE=ghcr.io/randomcash/ethpayserver:<previous_sha>
-export MONITOR_IMAGE=ghcr.io/randomcash/ethpayserver/evmmonitor:<previous_sha>
+export SERVER_IMAGE=ghcr.io/agent8-cash/ethpayserver:<previous_sha>
+export MONITOR_IMAGE=ghcr.io/agent8-cash/ethpayserver/evmmonitor:<previous_sha>
 # The frontend is versioned separately and does not follow <previous_sha>.
 # Use the tag pinned at that commit: git show <previous_sha>:ops/client-image.pin
-export CLIENT_IMAGE=ghcr.io/randomcash/payserver-client:<pinned_tag>
+export CLIENT_IMAGE=ghcr.io/agent8-cash/payserver-client:<pinned_tag>
 
 # Pull and restart
 docker compose -f docker-compose.prod.yml pull
