@@ -5,12 +5,12 @@
 **Please do not open a public issue for a security defect.**
 
 Use GitHub's private vulnerability reporting:
-**[Report a vulnerability](https://github.com/randomcash/ethpayserver/security/advisories/new)**
+**[Report a vulnerability](https://github.com/agent8-cash/ethpayserver/security/advisories/new)**
 
 That channel is private between you and the maintainers, and it creates a private
 fork where a fix can be developed and reviewed before anything is disclosed.
 
-If you cannot use it, email `randomcash@tutanota.com` and say only that you have
+If you cannot use it, email `gustavocalonico@gmail.com` and say only that you have
 a security report — do not include details in the first message.
 
 ## What to expect
