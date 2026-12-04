@@ -115,7 +115,7 @@ fn app_state(data_service: Arc<PgDataService>) -> PgAppState<UnusedSessionServic
 /// behind it - not a test double.
 fn issue(issuer: DeferredIssuer, request: &[u8]) -> Result<serde_json::Value, String> {
     let pools = Arc::new(PluginPools::new("postgres://localhost/x".to_string(), 4));
-    let calls = PluginCalls::new(PluginId::new("cash.random.billing").unwrap(), pools)
+    let calls = PluginCalls::new(PluginId::new("neutral.test").unwrap(), pools)
         .with_capabilities(&DeferredCapabilities {
             issuer,
             volume: DeferredVolume::default(),
