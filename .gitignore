@@ -17,3 +17,7 @@
 # Installed plugins' wasm artifacts. `ETHPAY_PLUGIN_DIR` defaults to
 # ./plugins, so a local server that installs one drops binaries here.
 /plugins/
+
+# Python bytecode from running scripts/*.py locally.
+__pycache__/
+*.pyc
