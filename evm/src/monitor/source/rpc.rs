@@ -297,17 +297,22 @@ impl HttpProviderPool {
         Fut: std::future::Future<Output = Result<T, String>>,
     {
         let n = self.slots.len();
+        let mut tried = vec![false; n];
         let start = self.current.load(Ordering::SeqCst);
         let mut last_err: Option<String> = None;
 
         for pass in 0..2 {
             for i in 0..n {
                 let idx = (start + i) % n;
-                if pass == 0 && self.is_in_cooldown(idx) {
-                    continue;
-                }
-
-                let provider = match self.get_or_connect(idx).await {
+if pass == 0 && self.is_in_cooldown(idx) {
+                        continue;
+                    }
+                    if pass == 1 && tried[idx] {
+                        continue;
+                    }
+                    // Mark this index as attempted for this call
+                    tried[idx] = true;
+                    let provider = match self.get_or_connect(idx).await {
                     Ok(p) => p,
                     Err(e) => {
                         self.set_cooldown(idx);

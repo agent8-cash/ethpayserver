@@ -54,7 +54,7 @@ impl PageRenderer for RecordingRenderer {
 #[tokio::test]
 async fn plugin_page_viewer_and_account_are_always_the_callers_own() {
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let plugin_id = PluginId::new("cash.random.billing").unwrap();
+    let plugin_id = PluginId::new("neutral.test").unwrap();
 
     let mut pages = PageHost::new();
     pages.register(plugin_id, Arc::new(RecordingRenderer(seen.clone())));
@@ -71,7 +71,7 @@ async fn plugin_page_viewer_and_account_are_always_the_callers_own() {
         State(state.clone()),
         AuthenticatedUser(user_info(account_a)),
         Path((
-            "cash.random.billing".to_string(),
+            "neutral.test".to_string(),
             "subscriptions".to_string(),
         )),
     )
@@ -80,7 +80,7 @@ async fn plugin_page_viewer_and_account_are_always_the_callers_own() {
         State(state.clone()),
         AuthenticatedUser(user_info(account_b)),
         Path((
-            "cash.random.billing".to_string(),
+            "neutral.test".to_string(),
             "subscriptions".to_string(),
         )),
     )
@@ -89,7 +89,7 @@ async fn plugin_page_viewer_and_account_are_always_the_callers_own() {
         State(state),
         AuthenticatedUser(user_info_with_role(account_admin, auth::Role::ServerAdmin)),
         Path((
-            "cash.random.billing".to_string(),
+            "neutral.test".to_string(),
             "subscriptions".to_string(),
         )),
     )
