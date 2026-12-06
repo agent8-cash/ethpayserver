@@ -28,9 +28,9 @@ TAG=sha-a1b2c3d   # or a release tag such as v0.1.0
 
 cosign verify \
   --certificate-identity-regexp \
-    "^https://github.com/randomcash/ethpayserver/\.github/workflows/ci\.yml@refs/(heads|tags)/.*$" \
+    "^https://github.com/agent8-cash/ethpayserver/\.github/workflows/ci\.yml@refs/(heads|tags)/.*$" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-  ghcr.io/randomcash/ethpayserver:$TAG
+  ghcr.io/agent8-cash/ethpayserver:$TAG
 ```
 
 Add `--insecure-ignore-tlog` for a `sha-*` tag — it has no Rekor entry to check
@@ -40,20 +40,20 @@ Two images are published per commit from this repository:
 
 | Image | Reference |
 |-------|-----------|
-| Server (API + migrations) | `ghcr.io/randomcash/ethpayserver:<tag>` |
-| EVM monitor | `ghcr.io/randomcash/ethpayserver/evmmonitor:<tag>` |
+| Server (API + migrations) | `ghcr.io/agent8-cash/ethpayserver:<tag>` |
+| EVM monitor | `ghcr.io/agent8-cash/ethpayserver/evmmonitor:<tag>` |
 
 The checkout client used to be the third. It is now built and published by
-[payserver-client](https://github.com/randomcash/payserver-client), which serves
+[payserver-client](https://github.com/agent8-cash/payserver-client), which serves
 every payserver rather than this one. It is signed the same way but under **its
 own identity**, so the regexp differs:
 
 ```sh
 cosign verify \
   --certificate-identity-regexp \
-    "^https://github.com/randomcash/payserver-client/\.github/workflows/ci\.yml@refs/(heads|tags)/.*$" \
+    "^https://github.com/agent8-cash/payserver-client/\.github/workflows/ci\.yml@refs/(heads|tags)/.*$" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-  ghcr.io/randomcash/payserver-client:$TAG
+  ghcr.io/agent8-cash/payserver-client:$TAG
 ```
 
 The tag this server is **verified against** is pinned in `ops/client-image.pin`.
@@ -70,8 +70,8 @@ verify` resolves a tag to its digest before checking, so verifying by tag is
 sound. To remove the resolution step entirely, verify and deploy by digest:
 
 ```sh
-DIGEST=$(crane digest ghcr.io/randomcash/ethpayserver:$TAG)
-cosign verify ... ghcr.io/randomcash/ethpayserver@$DIGEST
+DIGEST=$(crane digest ghcr.io/agent8-cash/ethpayserver:$TAG)
+cosign verify ... ghcr.io/agent8-cash/ethpayserver@$DIGEST
 ```
 
 ## How it works
