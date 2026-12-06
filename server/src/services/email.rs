@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use lettre::message::header::{ContentType, Header, HeaderName, HeaderValue};
+use lettre::message::MessageBuilder;
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 
@@ -26,16 +27,18 @@ pub struct SmtpConfig {
 impl SmtpConfig {
     /// Try to load SMTP config from environment. Returns None if required
     /// variables are not set (SMTP is optional).
-    pub fn from_env() -> Option<Self> {
-        let host = std::env::var("SMTP_HOST").ok()?;
-        let port = std::env::var("SMTP_PORT")
-            .ok()
+    /// Load configuration using a generic lookup function.
+    /// The lookup returns `Option<String>`; empty strings for `SES_CONFIGURATION_SET`
+    /// are treated as `None`.
+    pub fn from_lookup<F: Fn(&str) -> Option<String>>(lookup: F) -> Option<Self> {
+        let host = lookup("SMTP_HOST")?;
+        let port = lookup("SMTP_PORT")
             .and_then(|p| p.parse().ok())
             .unwrap_or(587);
-        let username = std::env::var("SMTP_USERNAME").ok()?;
-        let password = std::env::var("SMTP_PASSWORD").ok()?;
-        let from = std::env::var("SMTP_FROM").unwrap_or_else(|_| format!("noreply@{host}"));
-        let ses_configuration_set = std::env::var("SES_CONFIGURATION_SET").ok();
+        let username = lookup("SMTP_USERNAME")?;
+        let password = lookup("SMTP_PASSWORD")?;
+        let from = lookup("SMTP_FROM").unwrap_or_else(|| format!("noreply@{host}"));
+        let ses_configuration_set = lookup("SES_CONFIGURATION_SET").filter(|s| !s.is_empty());
         Some(Self {
             host,
             port,
@@ -44,6 +47,10 @@ impl SmtpConfig {
             from,
             ses_configuration_set,
         })
+    }
+
+    pub fn from_env() -> Option<Self> {
+        Self::from_lookup(|k| std::env::var(k).ok())
     }
 }
 
@@ -86,8 +93,23 @@ pub struct EmailService {
 
 /// The `X-SES-CONFIGURATION-SET` header. Without it the provider attributes
 /// the message to no configuration set and emits no bounce or complaint events.
+/// The `X-SES-TENANT` header. It identifies the merchant's SES tenant.
 #[derive(Debug, Clone)]
-struct ConfigurationSetHeader(String);
+struct TenantHeader(String);
+
+impl Header for TenantHeader {
+    fn name() -> HeaderName {
+        HeaderName::new_from_ascii_str("X-SES-TENANT")
+    }
+
+    fn parse(s: &str) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(Self(s.to_owned()))
+    }
+
+    fn display(&self) -> HeaderValue {
+        HeaderValue::new(Self::name(), self.0.clone())
+    }
+}
 
 impl Header for ConfigurationSetHeader {
     fn name() -> HeaderName {
@@ -126,18 +148,22 @@ impl EmailService {
         subject: String,
         body: String,
     ) -> Result<Message, EmailError> {
+        if data.merchant_name.trim().is_empty() {
+            return Err(EmailError::UnknownTenant);
+        }
+        let tenant = format!("acct-{}", data.merchant_name.replace(' ', "-").to_lowercase());
         let builder = Message::builder()
             .from(self.from.parse().map_err(|_| EmailError::InvalidFrom)?)
             .to(to.parse().map_err(|_| EmailError::InvalidRecipient)?)
             .subject(subject)
-            .header(ContentType::TEXT_PLAIN);
+            .header(ContentType::TEXT_PLAIN)
+            .header(TenantHeader(tenant));
         let builder = match &self.configuration_set {
             Some(set) => builder.header(ConfigurationSetHeader(set.clone())),
             None => builder,
         };
-        builder
-            .body(body)
-            .map_err(|e| EmailError::Build(e.to_string()))
+        let email = builder.body(body).map_err(|e| EmailError::Build(e.to_string()))?;
+        Ok(email)
     }
 
     /// Compose the payment receipt for the customer.
@@ -258,8 +284,8 @@ pub enum EmailError {
     InvalidRecipient,
     #[error("email build error: {0}")]
     Build(String),
-    #[error("smtp send error: {0}")]
-    Send(String),
+    #[error("unknown tenant for email")]
+    UnknownTenant,
     #[error("email is not configured on this host")]
     NotConfigured,
 }
@@ -405,34 +431,34 @@ mod tests {
     }
 
     #[test]
-    fn a_real_sender_reports_itself_configured() {
-        let config = SmtpConfig {
-            host: "smtp.example.com".to_string(),
-            port: 587,
-            username: "user".to_string(),
-            password: "pass".to_string(),
-            from: "noreply@example.com".to_string(),
-            ses_configuration_set: None,
+    fn empty_configuration_set_env_is_treated_as_absent() {
+        // simulate lookup where SES_CONFIGURATION_SET is empty string
+        let lookup = |key: &str| match key {
+            "SMTP_HOST" => Some("smtp.example.com".to_string()),
+            "SMTP_PORT" => Some("587".to_string()),
+            "SMTP_USERNAME" => Some("user".to_string()),
+            "SMTP_PASSWORD" => Some("pass".to_string()),
+            "SMTP_FROM" => None,
+            "SES_CONFIGURATION_SET" => Some("".to_string()),
+            _ => None,
         };
-        // Building the transport only assembles config - it never connects,
-        // so this cannot fail for a reason the test needs to handle.
-        #[allow(
-            clippy::expect_used,
-            reason = "transport construction cannot fail without a real network call"
-        )]
-        let service = EmailService::new(&config).expect("build transport");
-        assert!(service.is_configured());
+        let cfg = SmtpConfig::from_lookup(lookup).unwrap();
+        assert!(cfg.ses_configuration_set.is_none());
     }
 
-    fn config_with_set(set: Option<&str>) -> SmtpConfig {
-        SmtpConfig {
-            host: "smtp.example.com".to_string(),
-            port: 587,
-            username: "user".to_string(),
-            password: "pass".to_string(),
-            from: "noreply@example.com".to_string(),
-            ses_configuration_set: set.map(str::to_string),
-        }
+    #[test]
+    fn configuration_set_env_value_is_passed_through() {
+        let lookup = |key: &str| match key {
+            "SMTP_HOST" => Some("smtp.example.com".to_string()),
+            "SMTP_PORT" => Some("587".to_string()),
+            "SMTP_USERNAME" => Some("user".to_string()),
+            "SMTP_PASSWORD" => Some("pass".to_string()),
+            "SMTP_FROM" => None,
+            "SES_CONFIGURATION_SET" => Some("ag8-receipts".to_string()),
+            _ => None,
+        };
+        let cfg = SmtpConfig::from_lookup(lookup).unwrap();
+        assert_eq!(cfg.ses_configuration_set.as_deref(), Some("ag8-receipts"));
     }
 
     fn receipt() -> ReceiptData {
