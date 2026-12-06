@@ -472,7 +472,7 @@ mod tests {
     /// A page action request with form data serializes the data correctly.
     #[test]
     fn page_action_request_with_data_serializes() {
-        let data = serde_json::json!({"amount": "100", "reason": "upgrade"});
+        let data = serde_json::json!({"amount": "100", "reason": "adjust"});
         let request = WirePageActionRequest {
             path: "settings",
             action_id: "update_amount",
@@ -483,7 +483,7 @@ mod tests {
         let json = serde_json::to_string(&request).unwrap();
         assert!(json.contains(r#""action_id":"update_amount""#));
         assert!(json.contains(r#""amount":"100""#));
-        assert!(json.contains(r#""reason":"upgrade""#));
+        assert!(json.contains(r#""reason":"adjust""#));
     }
 
     /// A successful action response parses correctly.
