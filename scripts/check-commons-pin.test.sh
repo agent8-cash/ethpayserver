@@ -43,7 +43,7 @@ run_guard() {
 write_manifest() {
   printf '[dependencies]\n' > "$fixture/Cargo.toml"
   for rev in "$@"; do
-    printf 'payserver-api-types-%s = { git = "https://github.com/randomcash/payserver-commons.git", rev = "%s" }\n' \
+    printf 'payserver-api-types-%s = { git = "https://github.com/agent8-cash/payserver-commons.git", rev = "%s" }\n' \
       "$rev" "$rev" >> "$fixture/Cargo.toml"
   done
 }
